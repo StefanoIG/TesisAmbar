@@ -1,0 +1,140 @@
+"""
+Esquemas Pydantic para validación de datos
+"""
+from pydantic import BaseModel, Field
+from typing import Optional, List
+from datetime import datetime
+
+# ============ INPUT SCHEMAS ============
+
+class StudentAttemptRequest(BaseModel):
+    """Request cuando el estudiante hace un intento"""
+    student_id: str = Field(..., example="A01")
+    nombre: Optional[str] = Field(None, example="Juan Pérez")
+    puntaje: float = Field(..., ge=0, le=100, example=75)
+    tiempo_respuesta: Optional[float] = Field(None, example=3.5, description="Segundos")
+    errores: Optional[List[str]] = Field(None, example=["Ecuaciones lineales", "Comprensión lectora"])
+    tema: Optional[str] = Field(None, example="Matemática")
+    
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "student_id": "A01",
+                "nombre": "Juan Pérez",
+                "puntaje": 75,
+                "tiempo_respuesta": 3.2,
+                "errores": ["Ecuaciones de primer grado"],
+                "tema": "Álgebra"
+            }
+        }
+
+
+class ChatMessageRequest(BaseModel):
+    """Request para conversar con el agente educativo"""
+    student_id: str = Field(..., example="A01")
+    mensaje: str = Field(..., min_length=1, example="¿Qué debo repasar de Matemática?")
+    nombre: Optional[str] = Field(None, example="Juan Pérez")
+
+
+class ChatMessageResponse(BaseModel):
+    """Respuesta del agente educativo con memoria"""
+    student_id: str
+    respuesta: str
+    fuente: str
+    historial_usado: int
+    contexto: Optional[str] = None
+
+
+class KahootWebhookRequest(BaseModel):
+    """Payload tipo webhook para Kahoot"""
+    student_id: str = Field(..., example="A01")
+    nombre: Optional[str] = Field(None, example="Juan Pérez")
+    score: float = Field(..., ge=0, le=100, example=75)
+    materia: Optional[str] = Field(None, example="Matemáticas")
+    tema: Optional[str] = Field(None, example="Ecuaciones")
+    correct_answers: Optional[int] = Field(None, example=8)
+    incorrect_answers: Optional[int] = Field(None, example=2)
+    time_spent: Optional[float] = Field(None, example=120)
+    errors: Optional[List[str]] = Field(None, example=["operaciones", "signos"])
+
+
+class QuizizzWebhookRequest(BaseModel):
+    """Payload tipo webhook para Quizizz"""
+    student_id: str = Field(..., example="A01")
+    nombre: Optional[str] = Field(None, example="Juan Pérez")
+    score: float = Field(..., ge=0, le=100, example=72)
+    materia: Optional[str] = Field(None, example="Ciencias Naturales")
+    tema: Optional[str] = Field(None, example="Sistema digestivo")
+    quiz_id: Optional[str] = Field(None, example="quiz_456")
+    time_spent: Optional[float] = Field(None, example=150)
+    errors: Optional[List[str]] = Field(None, example=["conceptos", "lectura"])
+    answers: Optional[List[dict]] = Field(None, example=[{"question": "¿Qué es SQL?", "correct": True}])
+
+
+# ============ OUTPUT SCHEMAS ============
+
+class FeedbackResponse(BaseModel):
+    """Respuesta inteligente del agente"""
+    mensaje: str
+    recomendacion: str
+    nivel: str  # "bajar", "mantener", "subir"
+    puntos_obtenidos: int
+    insignias_desbloqueadas: Optional[List[str]] = None
+    
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "mensaje": "¡Excelente! Mejoraste 15 puntos respecto al intento anterior.",
+                "recomendacion": "Sigue practicando ecuaciones lineales.",
+                "nivel": "subir",
+                "puntos_obtenidos": 85,
+                "insignias_desbloqueadas": ["racha_3_dias"]
+            }
+        }
+
+
+class StudentProgressResponse(BaseModel):
+    """Progreso del estudiante"""
+    student_id: str
+    nombre: Optional[str]
+    nivel_actual: str
+    puntos_totales: int
+    racha_dias: int
+    promedio_puntaje: Optional[float] = None
+    ultimos_intentos: int
+    tendencia: str  # "mejorando", "estable", "bajando"
+
+
+class AttemptHistoryResponse(BaseModel):
+    """Un intento del historial"""
+    id: int
+    puntaje: float
+    tiempo_respuesta: Optional[float]
+    tema: Optional[str]
+    fecha: datetime
+    errores: Optional[List[str]]
+
+
+class StudentProfileResponse(BaseModel):
+    """Perfil completo del estudiante"""
+    student_id: str
+    nombre: Optional[str]
+    nivel_actual: str
+    puntos_totales: int
+    racha_dias: int
+    ultima_interaccion: datetime
+    fecha_creacion: datetime
+    
+    class Config:
+        from_attributes = True
+
+
+class AchievementResponse(BaseModel):
+    """Insignia desbloqueada"""
+    tipo_insignia: str
+    descripcion: str
+    puntos_premio: int
+    fecha_desbloqueada: datetime
+    
+    class Config:
+        from_attributes = True

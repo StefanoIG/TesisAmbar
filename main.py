@@ -1,0 +1,704 @@
+from fastapi import FastAPI, Depends, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
+from datetime import datetime, timedelta
+from typing import Optional
+import json
+
+from database import get_db, init_db, get_db_info
+from models import StudentProfile, AttemptHistory, Achievement, DailyStreak, AgentMessage
+from schemas import (
+    StudentAttemptRequest, FeedbackResponse, StudentProgressResponse,
+    AttemptHistoryResponse, StudentProfileResponse, AchievementResponse,
+    ChatMessageRequest, ChatMessageResponse,
+    KahootWebhookRequest, QuizizzWebhookRequest
+)
+from analytics import StudentAnalytics
+from ai_engine import get_ai_engine
+
+# Inicializar FastAPI
+app = FastAPI(
+    title="Agente Educativo Inteligente",
+    description="Agente IA para plataformas gamificadas educativas",
+    version="1.0.0"
+)
+
+# CORS - Permitir requests desde frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ============ STARTUP ============
+
+@app.on_event("startup")
+def startup_event():
+    """Inicializar BD al arrancar"""
+    init_db()
+    print(f"✓ BD inicializada: {get_db_info()}")
+
+
+# ============ RUTAS PÚBLICAS ============
+
+@app.get("/")
+def root():
+    """Información del servidor"""
+    return {
+        "nombre": "Agente Educativo Inteligente",
+        "version": "1.0.0",
+        "bd": get_db_info(),
+        "ia": {
+            "habilitada": get_ai_engine().ai_enabled,
+            "provider": get_ai_engine().provider,
+            "model": get_ai_engine().model,
+        },
+        "endpoints": {
+            "POST /estudiante/inicio": "Obtener perfil/inicializar",
+            "POST /estudiante/intento": "Procesar intento y generar feedback",
+            "POST /chatbot/mensaje": "Conversación con memoria interna",
+            "GET /estudiante/historial": "Últimos 5 intentos",
+            "GET /estudiante/estadisticas": "Datos de progreso completos"
+        }
+    }
+
+
+# ============ RUTAS ESTUDIANTE ============
+
+@app.post("/estudiante/inicio", response_model=StudentProfileResponse)
+def inicio_estudiante(student_id: str = Query(...), nombre: str = Query(None), db: Session = Depends(get_db)):
+    """
+    Obtiene o crea el perfil del estudiante
+    """
+    # Buscar estudiante existente
+    estudiante = db.query(StudentProfile).filter(StudentProfile.student_id == student_id).first()
+    
+    if not estudiante:
+        # Crear nuevo
+        estudiante = StudentProfile(
+            student_id=student_id,
+            nombre=nombre or f"Estudiante {student_id}"
+        )
+        db.add(estudiante)
+        db.commit()
+        db.refresh(estudiante)
+    
+    return estudiante
+
+
+@app.post("/estudiante/intento", response_model=FeedbackResponse)
+def procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_db)):
+    """
+    Procesa un intento del estudiante y retorna feedback inteligente
+    """
+    
+    # Obtener o crear estudiante
+    estudiante = db.query(StudentProfile).filter(
+        StudentProfile.student_id == request.student_id
+    ).first()
+    
+    if not estudiante:
+        estudiante = StudentProfile(
+            student_id=request.student_id,
+            nombre=request.nombre
+        )
+        db.add(estudiante)
+        db.commit()
+        db.refresh(estudiante)
+    
+    # Guardar intento en historial
+    errores_json = json.dumps(request.errores) if request.errores else None
+    nuevo_intento = AttemptHistory(
+        student_id=request.student_id,
+        puntaje=request.puntaje,
+        tiempo_respuesta=request.tiempo_respuesta,
+        errores=errores_json,
+        tema=request.tema,
+        fecha=datetime.utcnow()
+    )
+    db.add(nuevo_intento)
+    
+    # ============ ANÁLISIS INTELIGENTE ============
+    
+    # 1. Analizar tendencia
+    analisis_tendencia = StudentAnalytics.analizar_tendencia(db, request.student_id)
+    tendencia = analisis_tendencia["tendencia"]
+    
+    # 2. Detectar patrones de error
+    patrones = StudentAnalytics.detectar_patrones_error(db, request.student_id)
+    errores_frecuentes = patrones["errores_frecuentes"]
+    
+    # 3. Calcular puntos adaptativos
+    puntos_obtenidos = StudentAnalytics.calcular_puntos_adaptativos(
+        request.puntaje,
+        request.tiempo_respuesta,
+        tendencia,
+        estudiante
+    )
+    
+    # 4. Actualizar racha diaria
+    hoy = datetime.utcnow().date()
+    racha = db.query(DailyStreak).filter(DailyStreak.student_id == request.student_id).first()
+    
+    if not racha:
+        racha = DailyStreak(student_id=request.student_id, dias_consecutivos=1)
+        db.add(racha)
+    else:
+        ultima_fecha = racha.ultima_fecha.date() if racha.ultima_fecha else None
+        if ultima_fecha == hoy:
+            # Ya intentó hoy, no incrementar
+            pass
+        elif ultima_fecha == hoy - timedelta(days=1):
+            # Continuidad de racha
+            racha.dias_consecutivos += 1
+            racha.mejor_racha = max(racha.mejor_racha, racha.dias_consecutivos)
+        else:
+            # Racha rota
+            racha.dias_consecutivos = 1
+        
+        racha.ultima_fecha = datetime.utcnow()
+    
+    # 5. Evaluar nivel
+    nivel = StudentAnalytics.obtener_recomendacion_nivel(request.puntaje, tendencia)
+    
+    # 6. Verificar insignias desbloqueadas
+    insignias_nuevas = StudentAnalytics.evaluar_desbloqueos(
+        db, request.student_id, request.puntaje, tendencia, puntos_obtenidos
+    )
+    
+    # 7. Crear insignias en BD
+    for insignia_tipo in insignias_nuevas:
+        descripciones = {
+            "puntuacion_perfecta": "¡Puntuación perfecta! Conseguiste 100 puntos",
+            "racha_3_dias": "¡3 días consecutivos de práctica!",
+            "racha_7_dias": "¡7 días consecutivos de práctica!",
+            "mejora_30pts": "¡Mejora de 30 puntos! Vas cada vez mejor",
+            "consistencia": "¡Consistencia! 5 intentos sin bajar de puntaje"
+        }
+        
+        nueva_insignia = Achievement(
+            student_id=request.student_id,
+            tipo_insignia=insignia_tipo,
+            descripcion=descripciones.get(insignia_tipo, "Insignia desbloqueada"),
+            puntos_premio=15
+        )
+        db.add(nueva_insignia)
+        puntos_obtenidos += 15  # Bonus por insignia
+    
+    # 8. Generar feedback base por reglas
+    feedback_base = StudentAnalytics.generar_feedback_basico(
+        request.puntaje,
+        tendencia,
+        errores_frecuentes,
+        nivel
+    )
+
+    # 8.1 Enriquecer feedback con IA (opcional)
+    feedback_datos = get_ai_engine().generar_feedback(
+        puntaje=request.puntaje,
+        tendencia=tendencia,
+        nivel=nivel,
+        errores_frecuentes=errores_frecuentes,
+        tema=request.tema,
+        mensaje_base=feedback_base["mensaje"],
+        recomendacion_base=feedback_base["recomendacion"],
+    )
+    
+    # 9. Actualizar estudiante
+    estudiante.puntos_totales += puntos_obtenidos
+    estudiante.racha_dias = racha.dias_consecutivos if racha else 0
+    estudiante.nivel_actual = nivel
+    estudiante.ultima_interaccion = datetime.utcnow()
+    
+    # Commit de todo
+    db.commit()
+    
+    # ============ RESPUESTA ============
+    
+    return FeedbackResponse(
+        mensaje=feedback_datos["mensaje"],
+        recomendacion=feedback_datos["recomendacion"],
+        nivel=nivel,
+        puntos_obtenidos=puntos_obtenidos,
+        insignias_desbloqueadas=insignias_nuevas if insignias_nuevas else None
+    )
+
+
+@app.get("/sistema/ia")
+def estado_ia():
+    """Muestra el estado de la capa IA y si esta operativa."""
+    engine = get_ai_engine()
+    provider_ready = False
+    if engine.provider == "openai":
+        provider_ready = bool(engine.openai_api_key)
+    elif engine.provider == "anthropic":
+        provider_ready = bool(engine.anthropic_api_key)
+    elif engine.provider == "gemini":
+        provider_ready = bool(engine.gemini_api_key)
+
+    return {
+        "ai_enabled": engine.ai_enabled,
+        "provider": engine.provider,
+        "model": engine.model,
+        "provider_ready": provider_ready,
+        "modo_actual": "ia" if (engine.ai_enabled and provider_ready) else "reglas"
+    }
+
+
+@app.get("/estudiante/historial", response_model=StudentProgressResponse)
+def obtener_historial(
+    student_id: str = Query(...),
+    db: Session = Depends(get_db)
+):
+    """
+    Obtiene historial y progreso del estudiante
+    """
+    estudiante = db.query(StudentProfile).filter(
+        StudentProfile.student_id == student_id
+    ).first()
+    
+    if not estudiante:
+        raise HTTPException(status_code=404, detail="Estudiante no encontrado")
+    
+    # Calcular promedio
+    promedio = StudentAnalytics.calcular_promedio_desempen(db, student_id)
+    
+    # Últimos intentos
+    ultimos = db.query(AttemptHistory).filter(
+        AttemptHistory.student_id == student_id
+    ).order_by(AttemptHistory.fecha.desc()).limit(5).all()
+    
+    # Tendencia
+    analisis = StudentAnalytics.analizar_tendencia(db, student_id)
+    tendencia = analisis["tendencia"]
+    
+    return StudentProgressResponse(
+        student_id=student_id,
+        nombre=estudiante.nombre,
+        nivel_actual=estudiante.nivel_actual,
+        puntos_totales=estudiante.puntos_totales,
+        racha_dias=estudiante.racha_dias,
+        promedio_puntaje=promedio,
+        ultimos_intentos=len(ultimos),
+        tendencia=tendencia
+    )
+
+
+@app.get("/estudiante/estadisticas")
+def obtener_estadisticas(
+    student_id: str = Query(...),
+    db: Session = Depends(get_db)
+):
+    """
+    Estadísticas completas del estudiante
+    """
+    estudiante = db.query(StudentProfile).filter(
+        StudentProfile.student_id == student_id
+    ).first()
+    
+    if not estudiante:
+        raise HTTPException(status_code=404, detail="Estudiante no encontrado")
+    
+    # Intentos
+    intentos = db.query(AttemptHistory).filter(
+        AttemptHistory.student_id == student_id
+    ).all()
+    
+    # Logros
+    logros = db.query(Achievement).filter(
+        Achievement.student_id == student_id
+    ).all()
+    
+    # Análisis
+    analisis_tendencia = StudentAnalytics.analizar_tendencia(db, student_id)
+    patrones = StudentAnalytics.detectar_patrones_error(db, student_id)
+    
+    return {
+        "perfil": StudentProfileResponse.model_validate(estudiante),
+        "total_intentos": len(intentos),
+        "promedio": StudentAnalytics.calcular_promedio_desempen(db, student_id),
+        "tendencia": analisis_tendencia["tendencia"],
+        "cambio_reciente": analisis_tendencia["cambio"],
+        "errores_frecuentes": patrones["errores_frecuentes"],
+        "logros_desbloqueados": len(logros),
+        "ultimos_intentos": [
+            {
+                "puntaje": i.puntaje,
+                "fecha": i.fecha.isoformat(),
+                "tema": i.tema,
+                "tiempo": i.tiempo_respuesta
+            }
+            for i in sorted(intentos, key=lambda x: x.fecha, reverse=True)[:5]
+        ]
+    }
+
+
+# ============ PANEL DOCENTE ============
+# Vista agregada del curso completo, para que el docente no tenga que
+# revisar estudiante por estudiante (responde al problema planteado en
+# el Cap. I: seguimiento individual difícil en grupos numerosos).
+
+def _resumen_individual(db: Session, student_id: str) -> Optional[dict]:
+    """Arma el resumen de un estudiante reutilizando la lógica de analytics.py"""
+    estudiante = db.query(StudentProfile).filter(
+        StudentProfile.student_id == student_id
+    ).first()
+
+    if not estudiante:
+        return None
+
+    tendencia = StudentAnalytics.analizar_tendencia(db, student_id)
+    patrones = StudentAnalytics.detectar_patrones_error(db, student_id)
+    promedio = StudentAnalytics.calcular_promedio_desempen(db, student_id)
+
+    return {
+        "student_id": estudiante.student_id,
+        "nombre": estudiante.nombre,
+        "nivel_actual": estudiante.nivel_actual,
+        "promedio": promedio,
+        "tendencia": tendencia["tendencia"],
+        "racha_dias": estudiante.racha_dias,
+        "puntos_totales": estudiante.puntos_totales,
+        "errores_frecuentes": patrones["errores_frecuentes"],
+        "ultima_interaccion": estudiante.ultima_interaccion.isoformat() if estudiante.ultima_interaccion else None
+    }
+
+
+@app.get("/docente/resumen-curso")
+def resumen_curso(
+    student_ids: Optional[str] = Query(
+        None,
+        description="Lista de student_id separados por coma. Si se omite, se usan todos los estudiantes registrados."
+    ),
+    db: Session = Depends(get_db)
+):
+    """
+    Vista agregada para el docente: resumen de todos los estudiantes de un curso.
+    Ejemplo: GET /docente/resumen-curso?student_ids=A01,A02,A03
+    Sin parámetro, devuelve a todos los estudiantes que existen en la base de datos.
+    """
+    if student_ids:
+        ids = [s.strip() for s in student_ids.split(",") if s.strip()]
+    else:
+        ids = [e.student_id for e in db.query(StudentProfile).all()]
+
+    resumenes = [r for r in (_resumen_individual(db, sid) for sid in ids) if r is not None]
+
+    if resumenes:
+        promedio_curso = round(sum(r["promedio"] for r in resumenes) / len(resumenes), 2)
+    else:
+        promedio_curso = 0.0
+
+    return {
+        "total_estudiantes": len(resumenes),
+        "promedio_curso": promedio_curso,
+        "estudiantes": sorted(resumenes, key=lambda r: r["promedio"])
+    }
+
+
+@app.get("/docente/alertas")
+def alertas_curso(
+    student_ids: Optional[str] = Query(
+        None,
+        description="Lista de student_id separados por coma. Si se omite, se usan todos los estudiantes registrados."
+    ),
+    umbral_promedio: float = Query(60.0, description="Promedio mínimo antes de generar alerta"),
+    db: Session = Depends(get_db)
+):
+    """
+    Devuelve solo los estudiantes que necesitan atención prioritaria:
+    tendencia "bajando" o promedio por debajo del umbral.
+    Ejemplo: GET /docente/alertas?student_ids=A01,A02,A03
+    """
+    if student_ids:
+        ids = [s.strip() for s in student_ids.split(",") if s.strip()]
+    else:
+        ids = [e.student_id for e in db.query(StudentProfile).all()]
+
+    resumenes = [r for r in (_resumen_individual(db, sid) for sid in ids) if r is not None]
+
+    alertas = []
+    for r in resumenes:
+        motivos = []
+        if r["tendencia"] == "bajando":
+            motivos.append("Tendencia a la baja en los últimos intentos")
+        if r["promedio"] < umbral_promedio:
+            motivos.append(f"Promedio ({r['promedio']}) por debajo del umbral ({umbral_promedio})")
+        if motivos:
+            alertas.append({**r, "motivos": motivos})
+
+    return {
+        "total_alertas": len(alertas),
+        "umbral_promedio": umbral_promedio,
+        "estudiantes_en_riesgo": alertas
+    }
+
+
+# ============ RUTA COMPATIBILIDAD (ANTIGUO ENDPOINT) ============
+
+@app.post("/chatbot")
+def chatbot_legacy(request: StudentAttemptRequest, db: Session = Depends(get_db)):
+    """
+    Endpoint legacy para compatibilidad con frontend antiguo
+    """
+    return procesar_intento(request, db)
+
+
+@app.post("/chatbot/mensaje", response_model=ChatMessageResponse)
+def chatbot_mensaje(request: ChatMessageRequest, db: Session = Depends(get_db)):
+    """Conversación con memoria interna por estudiante."""
+    estudiante = db.query(StudentProfile).filter(
+        StudentProfile.student_id == request.student_id
+    ).first()
+
+    if not estudiante:
+        estudiante = StudentProfile(
+            student_id=request.student_id,
+            nombre=request.nombre or f"Estudiante {request.student_id}"
+        )
+        db.add(estudiante)
+        db.commit()
+        db.refresh(estudiante)
+
+    db.add(AgentMessage(
+        student_id=request.student_id,
+        rol="user",
+        mensaje=request.mensaje,
+        fecha=datetime.utcnow()
+    ))
+    db.commit()
+
+    historial_db = db.query(AgentMessage).filter(
+        AgentMessage.student_id == request.student_id
+    ).order_by(AgentMessage.fecha.desc()).limit(8).all()
+
+    historial = [
+        {"rol": item.rol, "mensaje": item.mensaje}
+        for item in reversed(historial_db)
+    ]
+
+    intentos_recientes = db.query(AttemptHistory).filter(
+        AttemptHistory.student_id == request.student_id
+    ).order_by(AttemptHistory.fecha.desc()).limit(3).all()
+
+    contexto_parts = []
+    if estudiante.nombre:
+        contexto_parts.append(f"Nombre: {estudiante.nombre}")
+    contexto_parts.append(f"Nivel: {estudiante.nivel_actual}")
+    contexto_parts.append(f"Puntos totales: {estudiante.puntos_totales}")
+    contexto_parts.append(f"Racha: {estudiante.racha_dias}")
+    if intentos_recientes:
+        contexto_parts.append(
+            "Ultimos puntajes: " + ", ".join(str(int(x.puntaje)) for x in intentos_recientes)
+        )
+
+    contexto_estudiante = " | ".join(contexto_parts)
+
+    respuesta = get_ai_engine().generar_respuesta_chat(
+        mensaje_usuario=request.mensaje,
+        historial=historial,
+        contexto_estudiante=contexto_estudiante,
+    )
+
+    db.add(AgentMessage(
+        student_id=request.student_id,
+        rol="assistant",
+        mensaje=respuesta["respuesta"],
+        fecha=datetime.utcnow()
+    ))
+    db.commit()
+
+    return ChatMessageResponse(
+        student_id=request.student_id,
+        respuesta=respuesta["respuesta"],
+        fuente=respuesta["fuente"],
+        historial_usado=len(historial),
+        contexto=contexto_estudiante,
+    )
+
+
+# ============ INTEGRACIONES CON PLATAFORMAS GAMIFICADAS ============
+# Para demostración de integración con Kahoot, Quizizz, Classcraft, etc.
+# NOTA: esto es una SIMULACIÓN. Los datos se ingresan manualmente desde el
+# formulario para imitar lo que la plataforma real enviaría; no hay conexión
+# real a los servidores de Kahoot/Quizizz (no ofrecen webhooks públicos).
+
+@app.post("/integraciones/kahoot/webhook")
+def procesar_kahoot_webhook(request: KahootWebhookRequest, db: Session = Depends(get_db)):
+    """Webhook JSON para Kahoot adaptado al contexto educativo."""
+    tema_completo = request.tema or request.materia or "General"
+    if request.materia and request.tema:
+        tema_completo = f"{request.materia} - {request.tema}"
+
+    intento = StudentAttemptRequest(
+        student_id=request.student_id,
+        nombre=request.nombre,
+        puntaje=request.score,
+        tiempo_respuesta=request.time_spent,
+        errores=request.errors,
+        tema=tema_completo,
+    )
+
+    feedback = procesar_intento(intento, db)
+
+    return {
+        **feedback.dict(),
+        "plataforma": "kahoot",
+        "tipo_integracion": "webhook_json",
+        "materia": request.materia,
+        "tema": request.tema,
+        "resultado_plataforma": {
+            "correct_answers": request.correct_answers,
+            "incorrect_answers": request.incorrect_answers,
+            "time_spent": request.time_spent,
+            "errors": request.errors,
+        },
+        "accion_kahoot": {
+            "mostrar_insignia": feedback.insignias_desbloqueadas is not None,
+            "siguiente_nivel": feedback.nivel,
+            "desbloquear_contenido": f"{request.materia or 'Materia'} Avanzado" if request.score >= 80 else None,
+        },
+    }
+
+
+@app.post("/integraciones/quizizz/webhook")
+def procesar_quizizz_webhook(request: QuizizzWebhookRequest, db: Session = Depends(get_db)):
+    """Webhook JSON para Quizizz adaptado al entorno educativo."""
+    tema_completo = request.tema or request.materia or "General"
+    if request.materia and request.tema:
+        tema_completo = f"{request.materia} - {request.tema}"
+
+    intento = StudentAttemptRequest(
+        student_id=request.student_id,
+        nombre=request.nombre,
+        puntaje=request.score,
+        tiempo_respuesta=request.time_spent,
+        errores=request.errors,
+        tema=tema_completo,
+    )
+
+    feedback = procesar_intento(intento, db)
+
+    return {
+        **feedback.dict(),
+        "plataforma": "quizizz",
+        "tipo_integracion": "webhook_json",
+        "materia": request.materia,
+        "tema": request.tema,
+        "quiz_id": request.quiz_id,
+        "resultado_plataforma": {
+            "answers": request.answers,
+            "time_spent": request.time_spent,
+            "errors": request.errors,
+        },
+        "quizizz_actions": {
+            "award_points": feedback.puntos_obtenidos,
+            "unlock_next_quiz": feedback.nivel == "subir",
+            "recommend_remediation": feedback.recomendacion,
+        },
+    }
+
+
+@app.post("/integraciones/classcraft/resultado")
+def procesar_classcraft(
+    student_id: str = Query(...),
+    score: int = Query(...),
+    topic: str = Query(...),
+    db: Session = Depends(get_db)
+):
+    """
+    Integración con Classcraft (LMS gamificado).
+    """
+    request = StudentAttemptRequest(
+        student_id=student_id,
+        puntaje=float(score),
+        tema=topic
+    )
+    
+    feedback = procesar_intento(request, db)
+    
+    return {
+        **feedback.dict(),
+        "plataforma": "classcraft",
+        "classcraft_api": {
+            "experience_points": feedback.puntos_obtenidos,
+            "achievement_unlocked": feedback.insignias_desbloqueadas[0] if feedback.insignias_desbloqueadas else None,
+            "custom_feedback": feedback.mensaje
+        }
+    }
+
+
+@app.get("/integraciones/documentacion")
+def documentacion_integraciones():
+    """
+    Documentación de cómo integrar tu agente con plataformas gamificadas.
+    """
+    return {
+        "titulo": "Integración con Plataformas Gamificadas",
+        "descripcion": "Simulación de webhooks para conectar tu agente a Kahoot, Quizizz y Classcraft. Los datos se ingresan manualmente para imitar lo que la plataforma real enviaría.",
+        "plataformas": {
+            "kahoot": {
+                "endpoint": "POST /integraciones/kahoot/webhook",
+                "cuerpo_json": "student_id, nombre, score, materia, tema, correct_answers, incorrect_answers, time_spent, errors",
+                "descripcion": "Simula el webhook de un reporte de Kahoot"
+            },
+            "quizizz": {
+                "endpoint": "POST /integraciones/quizizz/webhook",
+                "cuerpo_json": "student_id, nombre, score, materia, tema, quiz_id, answers, time_spent, errors",
+                "descripcion": "Simula el webhook de un reporte de Quizizz"
+            },
+            "classcraft": {
+                "endpoint": "POST /integraciones/classcraft/resultado",
+                "parametros": "student_id, score, topic",
+                "descripcion": "Para Classcraft LMS"
+            }
+        },
+        "respuesta_ejemplo": {
+            "mensaje": "Feedback personalizado",
+            "recomendacion": "Recomendación adaptativa",
+            "nivel": "mantener/subir/bajar",
+            "puntos_obtenidos": 85,
+            "insignias_desbloqueadas": ["racha_3_dias"],
+            "plataforma": "kahoot",
+            "tipo_integracion": "webhook_json"
+        },
+        "flujo_completo": "Ver INTEGRACION_PLATAFORMAS.py para documentación completa"
+    }
+
+
+@app.get("/integraciones/test-kahoot")
+def test_kahoot_simulado(db: Session = Depends(get_db)):
+    """
+    Test rápido simulando una integración con Kahoot (usa la misma lógica
+    que el webhook, en lote, para 3 estudiantes de ejemplo).
+    Prueba: GET /integraciones/test-kahoot
+    """
+    # Simular 3 estudiantes haciendo un quiz en Kahoot
+    test_data = [
+        {"student_id": "A04", "score": 65, "topic": "Ecuaciones lineales"},
+        {"student_id": "A05", "score": 82, "topic": "Ecuaciones lineales"},
+        {"student_id": "A06", "score": 55, "topic": "Ecuaciones lineales"}
+    ]
+    
+    resultados = []
+    for datos in test_data:
+        request = StudentAttemptRequest(
+            student_id=datos["student_id"],
+            puntaje=float(datos["score"]),
+            tema=datos["topic"]
+        )
+        feedback = procesar_intento(request, db)
+        resultados.append({
+            "estudiante": datos["student_id"],
+            "feedback": feedback.dict(),
+            "plataforma": "kahoot"
+        })
+    
+    return {
+        "test": "Simulación de integración Kahoot",
+        "estudiantes_procesados": len(resultados),
+        "resultados": resultados,
+        "nota": "En producción, Kahoot enviaría estos datos via webhook"
+    }
