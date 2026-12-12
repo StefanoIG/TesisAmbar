@@ -13,7 +13,8 @@ from schemas import (
     AttemptHistoryResponse, StudentProfileResponse, AchievementResponse,
     ChatMessageRequest, ChatMessageResponse,
     KahootWebhookRequest, QuizizzWebhookRequest,
-    LoginRequest, LoginResponse, MeResponse
+    LoginRequest, LoginResponse, MeResponse,
+    CrearDocenteRequest, DocenteResponse, ActualizarDocenteRequest
 )
 from analytics import StudentAnalytics
 from ai_engine import get_ai_engine
@@ -478,6 +479,18 @@ def require_docente(
     return user
 
 
+def require_admin(
+    token: str = Depends(_bearer_token), db: Session = Depends(get_db)
+) -> AccountUser:
+    """Login real por sesión: exige rol admin (401 sin sesión válida, 403 si no es admin)."""
+    user = auth.validate_session(db, token)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin role required")
+    return user
+
+
 # ============ AUTENTICACIÓN (docente/admin) ============
 
 @app.post("/auth/login", response_model=LoginResponse)
@@ -571,6 +584,62 @@ def alertas_curso(
         "umbral_promedio": umbral_promedio,
         "estudiantes_en_riesgo": alertas
     }
+
+
+# ============ ADMINISTRACIÓN DE CUENTAS DOCENTE/ADMIN ============
+
+@app.post("/admin/docentes", response_model=DocenteResponse, dependencies=[Depends(require_admin)])
+def crear_docente(request: CrearDocenteRequest, db: Session = Depends(get_db)):
+    """Admin crea una cuenta nueva de docente o admin."""
+    if db.query(AccountUser).filter(AccountUser.username == request.username).first():
+        raise HTTPException(status_code=409, detail="Username already exists")
+
+    password_hash, password_salt = auth.create_password(request.password)
+    user = AccountUser(
+        username=request.username,
+        password_hash=password_hash,
+        password_salt=password_salt,
+        role=request.role,
+        activo=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@app.get("/admin/docentes", response_model=list[DocenteResponse], dependencies=[Depends(require_admin)])
+def listar_docentes(db: Session = Depends(get_db)):
+    """Admin lista todas las cuentas de docente/admin."""
+    return db.query(AccountUser).all()
+
+
+@app.patch("/admin/docentes/{user_id}", response_model=DocenteResponse)
+def actualizar_docente(
+    user_id: int,
+    request: ActualizarDocenteRequest,
+    admin: AccountUser = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    """Admin activa/desactiva una cuenta. No puede desactivarse si es el único admin activo."""
+    user = db.query(AccountUser).filter(AccountUser.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if request.activo is False and user.id == admin.id and user.role == "admin":
+        admins_activos = db.query(AccountUser).filter(
+            AccountUser.role == "admin", AccountUser.activo.is_(True)
+        ).count()
+        if admins_activos <= 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot deactivate the only active admin account"
+            )
+
+    user.activo = request.activo
+    db.commit()
+    db.refresh(user)
+    return user
 
 
 # ============ RUTA COMPATIBILIDAD (ANTIGUO ENDPOINT) ============

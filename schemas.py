@@ -51,6 +51,30 @@ class MeResponse(BaseModel):
     role: str
 
 
+class CrearDocenteRequest(BaseModel):
+    """Request de admin para crear una cuenta de docente/admin"""
+    username: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
+    role: str = Field("docente", pattern="^(docente|admin)$")
+
+
+class DocenteResponse(BaseModel):
+    """Cuenta de docente/admin, nunca expone hash/salt"""
+    id: int
+    username: str
+    role: str
+    activo: bool
+    creado_en: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class ActualizarDocenteRequest(BaseModel):
+    """Request de admin para activar/desactivar una cuenta"""
+    activo: bool
+
+
 class ChatMessageRequest(BaseModel):
     """Request para conversar con el agente educativo"""
     student_id: str = Field(..., example="A01")
