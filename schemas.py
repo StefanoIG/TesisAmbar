@@ -75,6 +75,27 @@ class ActualizarDocenteRequest(BaseModel):
     activo: bool
 
 
+class LlmConfigResponse(BaseModel):
+    """Config actual del motor de IA. Las API keys van enmascaradas, nunca en texto plano."""
+    ai_enabled: bool
+    ai_provider: str
+    ai_model: str
+    ai_base_url: Optional[str] = None
+    openai_api_key: Optional[str] = None
+    anthropic_api_key: Optional[str] = None
+    gemini_api_key: Optional[str] = None
+    ai_api_key: Optional[str] = None
+
+
+class LlmConfigUpdateRequest(BaseModel):
+    """Actualización parcial de config de IA. api_key es opcional: solo si se quiere cambiar."""
+    ai_enabled: Optional[bool] = None
+    ai_provider: Optional[str] = None
+    ai_model: Optional[str] = None
+    ai_base_url: Optional[str] = None
+    api_key: Optional[str] = Field(None, min_length=1)
+
+
 class ChatMessageRequest(BaseModel):
     """Request para conversar con el agente educativo"""
     student_id: str = Field(..., example="A01")

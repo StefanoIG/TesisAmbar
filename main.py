@@ -10,14 +10,15 @@ import json
 
 import auth
 from database import SessionLocal, get_db, init_db, get_db_info
-from models import AccountUser, StudentProfile, AttemptHistory, Achievement, DailyStreak, AgentMessage
+from models import AccountUser, AppConfig, StudentProfile, AttemptHistory, Achievement, DailyStreak, AgentMessage
 from schemas import (
     StudentAttemptRequest, FeedbackResponse, StudentProgressResponse,
     AttemptHistoryResponse, StudentProfileResponse, AchievementResponse,
     ChatMessageRequest, ChatMessageResponse,
     KahootWebhookRequest, QuizizzWebhookRequest,
     LoginRequest, LoginResponse, MeResponse,
-    CrearDocenteRequest, DocenteResponse, ActualizarDocenteRequest
+    CrearDocenteRequest, DocenteResponse, ActualizarDocenteRequest,
+    LlmConfigResponse, LlmConfigUpdateRequest,
 )
 from analytics import StudentAnalytics
 from ai_engine import get_ai_engine
@@ -67,16 +68,17 @@ def startup_event():
 # ============ RUTAS PÚBLICAS ============
 
 @app.get("/")
-def root():
+def root(db: Session = Depends(get_db)):
     """Información del servidor"""
+    engine = get_ai_engine(db)
     return {
         "nombre": "Agente Educativo Inteligente",
         "version": "1.0.0",
         "bd": get_db_info(),
         "ia": {
-            "habilitada": get_ai_engine().ai_enabled,
-            "provider": get_ai_engine().provider,
-            "model": get_ai_engine().model,
+            "habilitada": engine.ai_enabled,
+            "provider": engine.provider,
+            "model": engine.model,
         },
         "endpoints": {
             "POST /estudiante/inicio": "Obtener perfil/inicializar",
@@ -274,7 +276,7 @@ def _procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_
     )
 
     # 8.1 Enriquecer feedback con IA (opcional)
-    feedback_datos = get_ai_engine().generar_feedback(
+    feedback_datos = get_ai_engine(db).generar_feedback(
         puntaje=request.puntaje,
         tendencia=tendencia,
         nivel=nivel,
@@ -305,12 +307,14 @@ def _procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_
 
 
 @app.get("/sistema/ia")
-def estado_ia():
+def estado_ia(db: Session = Depends(get_db)):
     """Muestra el estado de la capa IA y si esta operativa."""
-    engine = get_ai_engine()
+    engine = get_ai_engine(db)
     provider_ready = False
     if engine.provider == "openai":
         provider_ready = bool(engine.openai_api_key)
+    elif engine.provider == "openai_compatible":
+        provider_ready = bool(engine.ai_api_key)
     elif engine.provider == "anthropic":
         provider_ready = bool(engine.anthropic_api_key)
     elif engine.provider == "gemini":
@@ -645,6 +649,72 @@ def actualizar_docente(
     return user
 
 
+# ============ CONFIG DE IA (ADMIN) ============
+
+def _mask_key(valor: Optional[str]) -> Optional[str]:
+    """Nunca devolver una API key completa: solo un indicio de que está configurada."""
+    if not valor:
+        return None
+    if len(valor) <= 8:
+        return "***configurada***"
+    return f"{valor[:3]}...{valor[-4:]}"
+
+
+# Clave de AppConfig donde se guarda la api_key segun el proveedor seleccionado.
+# "openai_compatible" (y cualquier proveedor no listado) usa la key generica "ai_api_key".
+_CLAVE_API_KEY_POR_PROVEEDOR = {
+    "openai": "openai_api_key",
+    "anthropic": "anthropic_api_key",
+    "gemini": "gemini_api_key",
+}
+
+
+@app.get("/admin/config/llm", response_model=LlmConfigResponse, dependencies=[Depends(require_admin)])
+def obtener_config_llm(db: Session = Depends(get_db)):
+    """Config actual del motor de IA. Las API keys van enmascaradas, nunca completas."""
+    engine = get_ai_engine(db)
+    return LlmConfigResponse(
+        ai_enabled=engine.ai_enabled,
+        ai_provider=engine.provider,
+        ai_model=engine.model,
+        ai_base_url=engine.base_url,
+        openai_api_key=_mask_key(engine.openai_api_key),
+        anthropic_api_key=_mask_key(engine.anthropic_api_key),
+        gemini_api_key=_mask_key(engine.gemini_api_key),
+        ai_api_key=_mask_key(engine.ai_api_key),
+    )
+
+
+@app.put("/admin/config/llm", response_model=LlmConfigResponse, dependencies=[Depends(require_admin)])
+def actualizar_config_llm(request: LlmConfigUpdateRequest, db: Session = Depends(get_db)):
+    """Guarda config de IA en BD, para cambiarla sin redeploy. api_key es opcional."""
+
+    def _set(clave: str, valor: str) -> None:
+        fila = db.query(AppConfig).filter(AppConfig.clave == clave).first()
+        if fila:
+            fila.valor = valor
+            fila.actualizado_en = datetime.utcnow()
+        else:
+            db.add(AppConfig(clave=clave, valor=valor, actualizado_en=datetime.utcnow()))
+
+    if request.ai_enabled is not None:
+        _set("ai_enabled", "true" if request.ai_enabled else "false")
+    if request.ai_provider is not None:
+        _set("ai_provider", request.ai_provider)
+    if request.ai_model is not None:
+        _set("ai_model", request.ai_model)
+    if request.ai_base_url is not None:
+        _set("ai_base_url", request.ai_base_url)
+
+    if request.api_key:
+        proveedor_actual = (request.ai_provider or get_ai_engine(db).provider).lower()
+        clave_api_key = _CLAVE_API_KEY_POR_PROVEEDOR.get(proveedor_actual, "ai_api_key")
+        _set(clave_api_key, request.api_key)
+
+    db.commit()
+    return obtener_config_llm(db)
+
+
 # ============ RUTA COMPATIBILIDAD (ANTIGUO ENDPOINT) ============
 
 @app.post("/chatbot")
@@ -705,7 +775,7 @@ def chatbot_mensaje(request: ChatMessageRequest, db: Session = Depends(get_db)):
 
     contexto_estudiante = " | ".join(contexto_parts)
 
-    respuesta = get_ai_engine().generar_respuesta_chat(
+    respuesta = get_ai_engine(db).generar_respuesta_chat(
         mensaje_usuario=request.mensaje,
         historial=historial,
         contexto_estudiante=contexto_estudiante,
