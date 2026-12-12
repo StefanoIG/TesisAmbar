@@ -130,6 +130,18 @@ class UserSession(Base):
         return f"<UserSession user_id={self.user_id}>"
 
 
+class AppConfig(Base):
+    """Configuración clave-valor editable por un admin, sin necesitar redeploy."""
+    __tablename__ = "app_config"
+
+    clave = Column(String, primary_key=True)
+    valor = Column(String, nullable=True)
+    actualizado_en = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def __repr__(self):
+        return f"<AppConfig {self.clave}>"
+
+
 @event.listens_for(Base.metadata, "before_create")
 def migrate_attempt_history(metadata, connection, **kwargs):
     """Add optional attempt fields when create_all opens an existing database."""

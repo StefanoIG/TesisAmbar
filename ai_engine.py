@@ -9,19 +9,39 @@ import os
 import re
 from typing import Dict, List, Optional
 
+from sqlalchemy.orm import Session
+
 
 logger = logging.getLogger(__name__)
 
 
 class AIFeedbackEngine:
-    def __init__(self) -> None:
-        self.ai_enabled = os.getenv("AI_ENABLED", "false").lower() == "true"
-        self.provider = os.getenv("AI_PROVIDER", "openai").lower()
-        self.model = os.getenv("AI_MODEL") or ("llama3.2" if self.provider == "local_ollama" else "gpt-4o-mini")
+    def __init__(self, db: Optional[Session] = None) -> None:
+        self.ai_enabled = self._config_value(db, "ai_enabled", "AI_ENABLED", "false").lower() == "true"
+        self.provider = self._config_value(db, "ai_provider", "AI_PROVIDER", "openai").lower()
+        self.model = self._config_value(db, "ai_model", "AI_MODEL", "") or (
+            "llama3.2" if self.provider == "local_ollama" else "gpt-4o-mini"
+        )
+        # Proveedor generico (Groq, Together, OpenRouter, vLLM local, etc.): misma API que OpenAI, otra base_url.
+        self.base_url = self._config_value(db, "ai_base_url", "AI_BASE_URL", "") or None
         self.ollama_base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
-        self.openai_api_key = os.getenv("OPENAI_API_KEY", "")
-        self.anthropic_api_key = os.getenv("ANTHROPIC_API_KEY", "")
-        self.gemini_api_key = os.getenv("GEMINI_API_KEY", "") or os.getenv("GOOGLE_API_KEY", "")
+        self.openai_api_key = self._config_value(db, "openai_api_key", "OPENAI_API_KEY", "")
+        self.anthropic_api_key = self._config_value(db, "anthropic_api_key", "ANTHROPIC_API_KEY", "")
+        self.gemini_api_key = self._config_value(db, "gemini_api_key", "GEMINI_API_KEY", "") or os.getenv(
+            "GOOGLE_API_KEY", ""
+        )
+        # Key propia de "openai_compatible"; si no se configuro una especifica, reusa la de OpenAI.
+        self.ai_api_key = self._config_value(db, "ai_api_key", "AI_API_KEY", "") or self.openai_api_key
+
+    def _config_value(self, db: Optional[Session], clave: str, env_var: str, default: str = "") -> str:
+        """Lee primero AppConfig (BD); si no hay fila, cae a la env var (comportamiento actual)."""
+        if db is not None:
+            from models import AppConfig
+
+            row = db.query(AppConfig).filter(AppConfig.clave == clave).first()
+            if row is not None and row.valor is not None:
+                return row.valor
+        return os.getenv(env_var, default)
 
     def _log_failure(self, stage: str, exc: Optional[Exception] = None) -> None:
         # Do not log exception messages: URLs may contain keys or student data.
@@ -260,8 +280,9 @@ class AIFeedbackEngine:
 
         return parsed
 
-    def _generate_openai(self, prompt: str) -> Optional[Dict[str, str]]:
-        if not self.openai_api_key:
+    def _call_openai_sdk(self, prompt: str, api_key: str, base_url: Optional[str] = None) -> Optional[str]:
+        """Logica comun a OpenAI y a cualquier proveedor compatible (solo cambia base_url)."""
+        if not api_key:
             self._log_failure("missing_api_key")
             return None
 
@@ -272,7 +293,7 @@ class AIFeedbackEngine:
             return None
 
         try:
-            client = OpenAI(api_key=self.openai_api_key)
+            client = OpenAI(api_key=api_key, base_url=base_url) if base_url else OpenAI(api_key=api_key)
             result = client.chat.completions.create(
                 model=self.model,
                 temperature=0.3,
@@ -285,10 +306,22 @@ class AIFeedbackEngine:
                 ],
             )
             text = result.choices[0].message.content if result.choices else ""
-            return self._parse_json_like(text or "")
+            return text or ""
         except Exception as exc:
             self._log_failure("request_or_parse", exc)
             return None
+
+    def _generate_openai(self, prompt: str) -> Optional[Dict[str, str]]:
+        text = self._call_openai_sdk(prompt, self.openai_api_key)
+        if text is None:
+            return None
+        return self._parse_json_like(text)
+
+    def _generate_openai_compatible(self, prompt: str) -> Optional[Dict[str, str]]:
+        text = self._call_openai_sdk(prompt, self.ai_api_key, base_url=self.base_url)
+        if text is None:
+            return None
+        return self._parse_json_like(text)
 
     def _generate_anthropic(self, prompt: str) -> Optional[Dict[str, str]]:
         if not self.anthropic_api_key:
@@ -385,34 +418,16 @@ class AIFeedbackEngine:
         return self._parse_json_like(text)
 
     def _generate_chat_openai(self, prompt: str) -> Optional[Dict[str, str]]:
-        if not self.openai_api_key:
-            self._log_failure("missing_api_key")
+        text = self._call_openai_sdk(prompt, self.openai_api_key)
+        if text is None:
             return None
+        return self._parse_json_fields(text, ("respuesta",))
 
-        try:
-            from openai import OpenAI
-        except Exception as exc:
-            self._log_failure("request_or_parse", exc)
+    def _generate_chat_openai_compatible(self, prompt: str) -> Optional[Dict[str, str]]:
+        text = self._call_openai_sdk(prompt, self.ai_api_key, base_url=self.base_url)
+        if text is None:
             return None
-
-        try:
-            client = OpenAI(api_key=self.openai_api_key)
-            result = client.chat.completions.create(
-                model=self.model,
-                temperature=0.3,
-                messages=[
-                    {"role": "system", "content": "Responde siempre en JSON valido y en espanol."},
-                    {"role": "user", "content": prompt},
-                ],
-            )
-            text = result.choices[0].message.content if result.choices else ""
-            data = self._parse_json_fields(text or "", ("respuesta",))
-            if data:
-                return data
-            return None
-        except Exception as exc:
-            self._log_failure("request_or_parse", exc)
-            return None
+        return self._parse_json_fields(text, ("respuesta",))
 
     def _generate_chat_anthropic(self, prompt: str) -> Optional[Dict[str, str]]:
         if not self.anthropic_api_key:
@@ -576,6 +591,8 @@ class AIFeedbackEngine:
 
         if self.provider == "openai":
             ai_data = self._generate_openai(prompt)
+        elif self.provider == "openai_compatible":
+            ai_data = self._generate_openai_compatible(prompt)
         elif self.provider == "anthropic":
             ai_data = self._generate_anthropic(prompt)
         elif self.provider == "gemini":
@@ -609,6 +626,8 @@ class AIFeedbackEngine:
 
         if self.provider == "openai":
             ai_data = self._generate_chat_openai(prompt)
+        elif self.provider == "openai_compatible":
+            ai_data = self._generate_chat_openai_compatible(prompt)
         elif self.provider == "anthropic":
             ai_data = self._generate_chat_anthropic(prompt)
         elif self.provider == "gemini":
@@ -628,5 +647,5 @@ class AIFeedbackEngine:
         return self._rule_based_chat_response(mensaje_usuario, historial, contexto_estudiante)
 
 
-def get_ai_engine() -> AIFeedbackEngine:
-    return AIFeedbackEngine()
+def get_ai_engine(db: Optional[Session] = None) -> AIFeedbackEngine:
+    return AIFeedbackEngine(db)
