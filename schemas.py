@@ -175,16 +175,6 @@ class StudentProgressResponse(BaseModel):
     tendencia: str  # "mejorando", "estable", "bajando"
 
 
-class AttemptHistoryResponse(BaseModel):
-    """Un intento del historial"""
-    id: int
-    puntaje: float
-    tiempo_respuesta: Optional[float]
-    tema: Optional[str]
-    fecha: datetime
-    errores: Optional[List[str]]
-
-
 class StudentProfileResponse(BaseModel):
     """Perfil completo del estudiante"""
     student_id: str
@@ -199,12 +189,3 @@ class StudentProfileResponse(BaseModel):
         from_attributes = True
 
 
-class AchievementResponse(BaseModel):
-    """Insignia desbloqueada"""
-    tipo_insignia: str
-    descripcion: str
-    puntos_premio: int
-    fecha_desbloqueada: datetime
-    
-    class Config:
-        from_attributes = True

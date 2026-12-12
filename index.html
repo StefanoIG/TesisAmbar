@@ -646,7 +646,7 @@
             </div>
             <div class="stat">
                 <span class="stat-label">Nivel:</span>
-                <span class="stat-value" id="nivel">Principiante</span>
+                <span class="stat-value" id="nivel">principiante</span>
             </div>
             <div class="stat">
                 <span class="stat-label">Promedio:</span>
@@ -797,6 +797,8 @@
 
 <script>
 
+const API_BASE = 'http://127.0.0.1:8000';
+
 let erroresSeleccionados = [];
 let chatHistorial = [];
 let materiaSeleccionada = 'Matemáticas';
@@ -869,7 +871,7 @@ async function hacerLogin() {
     }
 
     try {
-        let response = await fetch('http://127.0.0.1:8000/auth/login', {
+        let response = await fetch(`${API_BASE}/auth/login`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ username, password })
@@ -892,7 +894,7 @@ async function hacerLogin() {
 async function cerrarSesion() {
     if (sesion) {
         try {
-            await fetch('http://127.0.0.1:8000/auth/logout', {
+            await fetch(`${API_BASE}/auth/logout`, {
                 method: 'POST',
                 headers: { 'Authorization': `Bearer ${sesion.token}` }
             });
@@ -902,6 +904,8 @@ async function cerrarSesion() {
     }
     sesion = null;
     limpiarSesionGuardada();
+    document.getElementById('loginUsername').value = '';
+    document.getElementById('loginPassword').value = '';
     actualizarUISegunSesion();
 }
 
@@ -1001,7 +1005,7 @@ async function enviarChat() {
     document.getElementById("loading").style.display = "block";
 
     try {
-        let response = await fetch("http://127.0.0.1:8000/chatbot/mensaje", {
+        let response = await fetch(`${API_BASE}/chatbot/mensaje`, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json"
@@ -1060,7 +1064,7 @@ async function enviar() {
     document.querySelector(".btn-submit").disabled = true;
 
     try {
-        let response = await fetch("http://127.0.0.1:8000/estudiante/intento", {
+        let response = await fetch(`${API_BASE}/estudiante/intento`, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json"
@@ -1129,7 +1133,7 @@ async function probarKahoot() {
     };
 
     try {
-        let response = await fetch("http://127.0.0.1:8000/integraciones/kahoot/webhook", {
+        let response = await fetch(`${API_BASE}/integraciones/kahoot/webhook`, {
             method: "POST",
             headers: { "Content-Type": "application/json", "X-Role-Token": document.getElementById("integracionToken").value },
             body: JSON.stringify(cuerpoEnviado)
@@ -1183,7 +1187,7 @@ async function probarQuizizz() {
     };
 
     try {
-        let response = await fetch("http://127.0.0.1:8000/integraciones/quizizz/webhook", {
+        let response = await fetch(`${API_BASE}/integraciones/quizizz/webhook`, {
             method: "POST",
             headers: { "Content-Type": "application/json", "X-Role-Token": document.getElementById("integracionToken").value },
             body: JSON.stringify(cuerpoEnviado)
@@ -1208,7 +1212,7 @@ async function probarQuizizz() {
 
 async function actualizarEstadisticas(studentId) {
     try {
-        let response = await fetch(`http://127.0.0.1:8000/estudiante/historial?student_id=${encodeURIComponent(studentId)}`);
+        let response = await fetch(`${API_BASE}/estudiante/historial?student_id=${encodeURIComponent(studentId)}`);
         if (!response.ok) {
             return;
         }
@@ -1290,7 +1294,7 @@ async function cargarResumenCurso() {
     let contenedor = document.getElementById("docenteResultado");
     contenedor.innerHTML = "<p style='margin-top:10px;'>Cargando...</p>";
     try {
-        let response = await fetchConSesion(`http://127.0.0.1:8000/docente/resumen-curso${idsDocenteQuery()}`);
+        let response = await fetchConSesion(`${API_BASE}/docente/resumen-curso${idsDocenteQuery()}`);
         if (!response.ok) throw new Error(`Error: ${response.status}`);
         let data = await response.json();
         contenedor.innerHTML = `
@@ -1308,7 +1312,7 @@ async function cargarAlertas() {
     let contenedor = document.getElementById("docenteResultado");
     contenedor.innerHTML = "<p style='margin-top:10px;'>Cargando...</p>";
     try {
-        let response = await fetchConSesion(`http://127.0.0.1:8000/docente/alertas${idsDocenteQuery()}`);
+        let response = await fetchConSesion(`${API_BASE}/docente/alertas${idsDocenteQuery()}`);
         if (!response.ok) throw new Error(`Error: ${response.status}`);
         let data = await response.json();
         contenedor.innerHTML = `
@@ -1327,7 +1331,7 @@ async function cargarDocentes() {
     let contenedor = document.getElementById("listaDocentes");
     contenedor.innerHTML = "<p style='color:#666;'>Cargando...</p>";
     try {
-        let response = await fetchConSesion("http://127.0.0.1:8000/admin/docentes");
+        let response = await fetchConSesion(`${API_BASE}/admin/docentes`);
         if (!response.ok) throw new Error(`Error: ${response.status}`);
         let data = await response.json();
 
@@ -1371,7 +1375,7 @@ async function crearDocente() {
     }
 
     try {
-        let response = await fetchConSesion("http://127.0.0.1:8000/admin/docentes", {
+        let response = await fetchConSesion(`${API_BASE}/admin/docentes`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ username, password, role })
@@ -1396,7 +1400,7 @@ async function crearDocente() {
 
 async function toggleDocenteActivo(id, nuevoEstado) {
     try {
-        let response = await fetchConSesion(`http://127.0.0.1:8000/admin/docentes/${id}`, {
+        let response = await fetchConSesion(`${API_BASE}/admin/docentes/${id}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ activo: nuevoEstado })
@@ -1413,7 +1417,7 @@ async function toggleDocenteActivo(id, nuevoEstado) {
 
 async function cargarConfigLlm() {
     try {
-        let response = await fetchConSesion("http://127.0.0.1:8000/admin/config/llm");
+        let response = await fetchConSesion(`${API_BASE}/admin/config/llm`);
         if (!response.ok) throw new Error(`Error: ${response.status}`);
         let data = await response.json();
 
@@ -1450,7 +1454,7 @@ async function guardarConfigLlm() {
     }
 
     try {
-        let response = await fetchConSesion("http://127.0.0.1:8000/admin/config/llm", {
+        let response = await fetchConSesion(`${API_BASE}/admin/config/llm`, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body)
@@ -1488,7 +1492,7 @@ async function cargarArchivo() {
     resultado.textContent = "Subiendo...";
 
     try {
-        let response = await fetchConSesion("http://127.0.0.1:8000/integraciones/carga-manual/upload", {
+        let response = await fetchConSesion(`${API_BASE}/integraciones/carga-manual/upload`, {
             method: "POST",
             body: formData
         });

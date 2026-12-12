@@ -13,7 +13,7 @@ from database import SessionLocal, get_db, init_db, get_db_info
 from models import AccountUser, AppConfig, StudentProfile, AttemptHistory, Achievement, DailyStreak, AgentMessage
 from schemas import (
     StudentAttemptRequest, FeedbackResponse, StudentProgressResponse,
-    AttemptHistoryResponse, StudentProfileResponse, AchievementResponse,
+    StudentProfileResponse,
     ChatMessageRequest, ChatMessageResponse,
     KahootWebhookRequest, QuizizzWebhookRequest,
     LoginRequest, LoginResponse, MeResponse,
