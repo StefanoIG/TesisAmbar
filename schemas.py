@@ -18,6 +18,7 @@ class StudentAttemptRequest(BaseModel):
     
     materia: Optional[str] = Field(None, min_length=1)
     external_event_id: Optional[str] = Field(None, min_length=1)
+    fecha: Optional[datetime] = Field(None, description="Fecha del intento (carga manual de datos históricos). Si se omite, se usa la fecha actual.")
 
     class Config:
         json_schema_extra = {

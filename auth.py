@@ -10,6 +10,7 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models import AccountUser, UserSession
@@ -104,4 +105,8 @@ def seed_admin_if_needed(db: Session) -> None:
         role="admin",
         activo=True,
     ))
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Otro worker ganó la carrera y ya creó el admin semilla; no es un error real.
+        db.rollback()

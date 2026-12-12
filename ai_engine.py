@@ -30,8 +30,9 @@ class AIFeedbackEngine:
         self.gemini_api_key = self._config_value(db, "gemini_api_key", "GEMINI_API_KEY", "") or os.getenv(
             "GOOGLE_API_KEY", ""
         )
-        # Key propia de "openai_compatible"; si no se configuro una especifica, reusa la de OpenAI.
-        self.ai_api_key = self._config_value(db, "ai_api_key", "AI_API_KEY", "") or self.openai_api_key
+        # Key propia de "openai_compatible". NO cae a openai_api_key: ese fallback reenviaria
+        # silenciosamente la key de OpenAI a un base_url de terceros (Groq, OpenRouter, etc.).
+        self.ai_api_key = self._config_value(db, "ai_api_key", "AI_API_KEY", "")
 
     def _config_value(self, db: Optional[Session], clave: str, env_var: str, default: str = "") -> str:
         """Lee primero AppConfig (BD); si no hay fila, cae a la env var (comportamiento actual)."""

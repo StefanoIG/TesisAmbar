@@ -182,7 +182,7 @@ def _procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_
         tema=request.tema,
         materia=materia,
         external_event_id=request.external_event_id,
-        fecha=datetime.utcnow()
+        fecha=request.fecha or datetime.utcnow()
     )
     db.add(nuevo_intento)
     db.flush()
@@ -656,7 +656,7 @@ def _mask_key(valor: Optional[str]) -> Optional[str]:
     """Nunca devolver una API key completa: solo un indicio de que está configurada."""
     if not valor:
         return None
-    if len(valor) <= 8:
+    if len(valor) <= 12:
         return "***configurada***"
     return f"{valor[:3]}...{valor[-4:]}"
 
@@ -881,7 +881,7 @@ def procesar_quizizz_webhook(request: QuizizzWebhookRequest, db: Session = Depen
     }
 
 
-@app.post("/integraciones/classcraft/resultado")
+@app.post("/integraciones/classcraft/resultado", dependencies=[Depends(require_integracion)])
 def procesar_classcraft(
     student_id: str = Query(...),
     score: int = Query(...),
@@ -959,7 +959,8 @@ def carga_manual_upload(archivo: UploadFile = File(...), db: Session = Depends(g
     Procesa fila por fila y es tolerante a fallos parciales: una fila inválida se reporta
     como error pero no aborta el resto del archivo.
     Columnas esperadas (case-insensitive): student_id, nombre (opcional), materia, tema,
-    puntaje, tiempo_respuesta (opcional), errores (opcional, separados por coma).
+    puntaje, tiempo_respuesta (opcional), errores (opcional, separados por coma),
+    fecha (opcional, formato YYYY-MM-DD; si se omite, usa la fecha/hora actual).
     """
     contenido = archivo.file.read()
     try:
@@ -1001,6 +1002,16 @@ def carga_manual_upload(archivo: UploadFile = File(...), db: Session = Depends(g
                     archivo.filename or "archivo", indice, student_id
                 )
 
+            fecha_cruda = _valor_fila(fila, "fecha")
+            fecha = None
+            if isinstance(fecha_cruda, datetime):
+                fecha = fecha_cruda
+            elif fecha_cruda and str(fecha_cruda).strip():
+                try:
+                    fecha = datetime.strptime(str(fecha_cruda).strip()[:10], "%Y-%m-%d")
+                except ValueError:
+                    raise ValueError("fecha debe tener formato YYYY-MM-DD")
+
             intento = StudentAttemptRequest(
                 student_id=student_id,
                 nombre=str(nombre).strip() if nombre else None,
@@ -1010,6 +1021,7 @@ def carga_manual_upload(archivo: UploadFile = File(...), db: Session = Depends(g
                 tema=str(tema).strip(),
                 materia=str(materia).strip(),
                 external_event_id=str(external_event_id).strip(),
+                fecha=fecha,
             )
             # Reusa procesar_intento (y no _procesar_intento directo) para heredar el
             # mismo dedupe por external_event_id que ya usa /estudiante/intento.
@@ -1066,7 +1078,7 @@ def documentacion_integraciones():
     }
 
 
-@app.post("/integraciones/test-kahoot")
+@app.post("/integraciones/test-kahoot", dependencies=[Depends(require_docente)])
 def test_kahoot_simulado(db: Session = Depends(get_db)):
     """
     Test rápido simulando una integración con Kahoot (usa la misma lógica

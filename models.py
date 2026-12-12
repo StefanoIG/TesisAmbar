@@ -34,7 +34,6 @@ class AttemptHistory(Base):
     id = Column(Integer, primary_key=True, index=True)
     student_id = Column(String, ForeignKey("student_profiles.student_id"), index=True)
     puntaje = Column(Float)
-    intentos_consecutivos = Column(Integer, default=1)
     tiempo_respuesta = Column(Float, nullable=True)  # En segundos
     errores = Column(Text, nullable=True)  # JSON: ["SQL JOIN", "Indexación"]
     tema = Column(String, nullable=True)  # Tema/área evaluada
