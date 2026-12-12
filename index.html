@@ -644,6 +644,10 @@
                 <span class="integration-badge">Retroalimentación</span>
             </div>
 
+            <div class="form-group">
+                <label for="integracionToken">Token de integración</label>
+                <input type="password" id="integracionToken" autocomplete="off" placeholder="Token de servicio para estas pruebas">
+            </div>
             <div class="integration-grid">
                 <div class="integration-card">
                     <h5>Kahoot</h5>
@@ -695,6 +699,11 @@
         <input type="text" id="docenteStudentIds" placeholder="Ej: A01,A02,A03">
     </div>
 
+    <div class="form-group">
+        <label for="docenteToken">Token de docente</label>
+        <input type="password" id="docenteToken" autocomplete="off" placeholder="Token proporcionado por el administrador">
+    </div>
+
     <button class="docente-btn" onclick="cargarResumenCurso()">Ver resumen del curso</button>
     <button class="docente-btn" onclick="cargarAlertas()">Ver alertas</button>
 
@@ -708,9 +717,9 @@ let chatHistorial = [];
 let materiaSeleccionada = 'Matemáticas';
 
 function escapeHtml(texto) {
-    const div = document.createElement('div');
-    div.textContent = texto;
-    return div.innerHTML;
+    return String(texto ?? '').replace(/[&<>"']/g, character => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[character]);
 }
 
 function toggleTag(element, error) {
@@ -733,11 +742,14 @@ function agregarMensaje(texto, tipo, puntos = null) {
     let msg = document.createElement("div");
     msg.className = "message " + tipo;
     
+    msg.textContent = texto ?? '';
     if (puntos) {
-        texto += `<span class="points-badge">+${puntos} pts</span>`;
+        const badge = document.createElement('span');
+        badge.className = 'points-badge';
+        badge.textContent = `+${puntos} pts`;
+        msg.appendChild(badge);
     }
-    
-    msg.innerHTML = texto;
+
     chat.appendChild(msg);
     chat.scrollTop = chat.scrollHeight;
 }
@@ -776,7 +788,7 @@ async function enviarChat() {
         return;
     }
 
-    agregarMensaje(`<strong>Tú:</strong> ${escapeHtml(mensaje)}`, "user");
+    agregarMensaje(`Tú: ${mensaje}`, "user");
     document.getElementById("chatInput").value = "";
     document.getElementById("loading").style.display = "block";
 
@@ -799,10 +811,10 @@ async function enviarChat() {
 
         let data = await response.json();
         chatHistorial.push({ role: "assistant", content: data.respuesta });
-        agregarMensaje(`<strong>Agente:</strong> ${escapeHtml(data.respuesta)} <small style="opacity:.7">(${data.fuente})</small>`, "bot");
+        agregarMensaje(`Agente: ${data.respuesta} (${data.fuente || "fuente desconocida"})`, "bot");
 
     } catch (error) {
-        agregarMensaje("❌ Error: " + escapeHtml(error.message), "feedback-error");
+        agregarMensaje("❌ Error: " + error.message, "feedback-error");
         console.error("Error chat:", error);
     } finally {
         document.getElementById("loading").style.display = "none";
@@ -834,7 +846,7 @@ async function enviar() {
     // UI
     let temaFinal = obtenerMateriaYTema();
 
-    agregarMensaje(`Puntaje: <strong>${score}</strong> - Tema: <strong>${temaFinal}</strong>`, "user");
+    agregarMensaje(`Puntaje: ${score} - Tema: ${temaFinal}`, "user");
     
     document.getElementById("loading").style.display = "block";
     document.querySelector(".btn-submit").disabled = true;
@@ -862,7 +874,7 @@ async function enviar() {
         let data = await response.json();
 
         // Mostrar feedback
-        agregarMensaje(data.mensaje, "feedback", data.puntos_obtenidos);
+        agregarMensaje(`${data.mensaje} (fuente: ${data.fuente || "desconocida"})`, "feedback", data.puntos_obtenidos);
         agregarMensaje("💡 " + data.recomendacion, "bot");
 
         // Mostrar insignias
@@ -911,7 +923,7 @@ async function probarKahoot() {
     try {
         let response = await fetch("http://127.0.0.1:8000/integraciones/kahoot/webhook", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", "X-Role-Token": document.getElementById("integracionToken").value },
             body: JSON.stringify(cuerpoEnviado)
         });
 
@@ -919,14 +931,14 @@ async function probarKahoot() {
 
         let data = await response.json();
         document.getElementById("kahootResult").innerHTML = `
-            <strong>${data.mensaje}</strong><br>
-            ${data.recomendacion}<br>
-            <small>Materia: ${data.materia || "N/A"} | Tema: ${data.tema || "N/A"}</small>
+            <strong>${escapeHtml(data.mensaje)}</strong><br>
+            ${escapeHtml(data.recomendacion)}<br>
+            <small>Materia: ${escapeHtml(data.materia || "N/A")} | Tema: ${escapeHtml(data.tema || "N/A")}</small>
         `;
         document.getElementById("kahootJson").textContent =
             "ENVIADO A /integraciones/kahoot/webhook:\n" + JSON.stringify(cuerpoEnviado, null, 2) +
             "\n\nRECIBIDO:\n" + JSON.stringify(data, null, 2);
-        agregarMensaje(`🎮 Kahoot: ${escapeHtml(data.mensaje)}`, "feedback", data.puntos_obtenidos);
+        agregarMensaje(`🎮 Kahoot: ${data.mensaje}`, "feedback", data.puntos_obtenidos);
     } catch (error) {
         document.getElementById("kahootResult").textContent = `Error: ${error.message}`;
     }
@@ -965,7 +977,7 @@ async function probarQuizizz() {
     try {
         let response = await fetch("http://127.0.0.1:8000/integraciones/quizizz/webhook", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", "X-Role-Token": document.getElementById("integracionToken").value },
             body: JSON.stringify(cuerpoEnviado)
         });
 
@@ -973,14 +985,14 @@ async function probarQuizizz() {
 
         let data = await response.json();
         document.getElementById("quizizzResult").innerHTML = `
-            <strong>${data.mensaje}</strong><br>
-            ${data.recomendacion}<br>
-            <small>Quiz ID: ${data.quiz_id || "N/A"} | Materia: ${data.materia || "N/A"}</small>
+            <strong>${escapeHtml(data.mensaje)}</strong><br>
+            ${escapeHtml(data.recomendacion)}<br>
+            <small>Quiz ID: ${escapeHtml(data.quiz_id || "N/A")} | Materia: ${escapeHtml(data.materia || "N/A")}</small>
         `;
         document.getElementById("quizizzJson").textContent =
             "ENVIADO A /integraciones/quizizz/webhook:\n" + JSON.stringify(cuerpoEnviado, null, 2) +
             "\n\nRECIBIDO:\n" + JSON.stringify(data, null, 2);
-        agregarMensaje(`🟣 Quizizz: ${escapeHtml(data.mensaje)}`, "feedback", data.puntos_obtenidos);
+        agregarMensaje(`🟣 Quizizz: ${data.mensaje}`, "feedback", data.puntos_obtenidos);
     } catch (error) {
         document.getElementById("quizizzResult").textContent = `Error: ${error.message}`;
     }
@@ -988,7 +1000,7 @@ async function probarQuizizz() {
 
 async function actualizarEstadisticas(studentId) {
     try {
-        let response = await fetch(`http://127.0.0.1:8000/estudiante/historial?student_id=${studentId}`);
+        let response = await fetch(`http://127.0.0.1:8000/estudiante/historial?student_id=${encodeURIComponent(studentId)}`);
         let data = await response.json();
         
         document.getElementById("totalPuntos").textContent = data.puntos_totales;
@@ -1038,13 +1050,13 @@ function tablaEstudiantes(estudiantes, conMotivos = false) {
 
     let filas = estudiantes.map(e => `
         <tr class="${conMotivos ? 'alerta' : ''}">
-            <td>${e.student_id}</td>
-            <td>${e.nombre || '--'}</td>
-            <td>${e.nivel_actual}</td>
-            <td>${e.promedio}</td>
-            <td>${e.tendencia}</td>
-            <td>${e.racha_dias}</td>
-            ${conMotivos ? `<td>${e.motivos.join('<br>')}</td>` : ''}
+            <td>${escapeHtml(e.student_id)}</td>
+            <td>${escapeHtml(e.nombre || '--')}</td>
+            <td>${escapeHtml(e.nivel_actual)}</td>
+            <td>${escapeHtml(e.promedio)}</td>
+            <td>${escapeHtml(e.tendencia)}</td>
+            <td>${escapeHtml(e.racha_dias)}</td>
+            ${conMotivos ? `<td>${(e.motivos || []).map(escapeHtml).join('<br>')}</td>` : ''}
         </tr>
     `).join("");
 
@@ -1065,11 +1077,14 @@ async function cargarResumenCurso() {
     let contenedor = document.getElementById("docenteResultado");
     contenedor.innerHTML = "<p style='margin-top:10px;'>Cargando...</p>";
     try {
-        let response = await fetch(`http://127.0.0.1:8000/docente/resumen-curso${idsDocenteQuery()}`);
+        let response = await fetch(`http://127.0.0.1:8000/docente/resumen-curso${idsDocenteQuery()}`, {
+            headers: { "X-Role-Token": document.getElementById("docenteToken").value }
+        });
+        if (!response.ok) throw new Error(`Error: ${response.status}`);
         let data = await response.json();
         contenedor.innerHTML = `
-            <p style="margin-top:10px;"><strong>${data.total_estudiantes}</strong> estudiantes -
-            Promedio del curso: <strong>${data.promedio_curso}</strong></p>
+            <p style="margin-top:10px;"><strong>${escapeHtml(data.total_estudiantes)}</strong> estudiantes -
+            Promedio del curso: <strong>${escapeHtml(data.promedio_curso)}</strong></p>
             ${tablaEstudiantes(data.estudiantes)}
         `;
     } catch (error) {
@@ -1082,10 +1097,13 @@ async function cargarAlertas() {
     let contenedor = document.getElementById("docenteResultado");
     contenedor.innerHTML = "<p style='margin-top:10px;'>Cargando...</p>";
     try {
-        let response = await fetch(`http://127.0.0.1:8000/docente/alertas${idsDocenteQuery()}`);
+        let response = await fetch(`http://127.0.0.1:8000/docente/alertas${idsDocenteQuery()}`, {
+            headers: { "X-Role-Token": document.getElementById("docenteToken").value }
+        });
+        if (!response.ok) throw new Error(`Error: ${response.status}`);
         let data = await response.json();
         contenedor.innerHTML = `
-            <p style="margin-top:10px;"><strong>${data.total_alertas}</strong> estudiante(s) necesitan atención</p>
+            <p style="margin-top:10px;"><strong>${escapeHtml(data.total_alertas)}</strong> estudiante(s) necesitan atención</p>
             ${tablaEstudiantes(data.estudiantes_en_riesgo, true)}
         `;
     } catch (error) {
