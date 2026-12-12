@@ -805,26 +805,36 @@ def chatbot_mensaje(request: ChatMessageRequest, db: Session = Depends(get_db)):
 # formulario para imitar lo que la plataforma real enviaría; no hay conexión
 # real a los servidores de Kahoot/Quizizz (no ofrecen webhooks públicos).
 
+def _procesar_intento_webhook(
+    db: Session, student_id: str, nombre: Optional[str], score: float,
+    time_spent: Optional[float], errors: Optional[list], materia: Optional[str], tema: Optional[str]
+) -> FeedbackResponse:
+    """Arma el intento a partir de un payload de webhook (Kahoot/Quizizz) y lo procesa."""
+    tema_completo = tema or materia or "General"
+    if materia and tema:
+        tema_completo = f"{materia} - {tema}"
+
+    intento = StudentAttemptRequest(
+        student_id=student_id,
+        nombre=nombre,
+        puntaje=score,
+        tiempo_respuesta=time_spent,
+        errores=errors,
+        tema=tema_completo,
+    )
+    return procesar_intento(intento, db)
+
+
 @app.post("/integraciones/kahoot/webhook", dependencies=[Depends(require_integracion)])
 def procesar_kahoot_webhook(request: KahootWebhookRequest, db: Session = Depends(get_db)):
     """Webhook JSON para Kahoot adaptado al contexto educativo."""
-    tema_completo = request.tema or request.materia or "General"
-    if request.materia and request.tema:
-        tema_completo = f"{request.materia} - {request.tema}"
-
-    intento = StudentAttemptRequest(
-        student_id=request.student_id,
-        nombre=request.nombre,
-        puntaje=request.score,
-        tiempo_respuesta=request.time_spent,
-        errores=request.errors,
-        tema=tema_completo,
+    feedback = _procesar_intento_webhook(
+        db, request.student_id, request.nombre, request.score, request.time_spent,
+        request.errors, request.materia, request.tema
     )
 
-    feedback = procesar_intento(intento, db)
-
     return {
-        **feedback.dict(),
+        **feedback.model_dump(),
         "plataforma": "kahoot",
         "tipo_integracion": "webhook_json",
         "materia": request.materia,
@@ -846,23 +856,13 @@ def procesar_kahoot_webhook(request: KahootWebhookRequest, db: Session = Depends
 @app.post("/integraciones/quizizz/webhook", dependencies=[Depends(require_integracion)])
 def procesar_quizizz_webhook(request: QuizizzWebhookRequest, db: Session = Depends(get_db)):
     """Webhook JSON para Quizizz adaptado al entorno educativo."""
-    tema_completo = request.tema or request.materia or "General"
-    if request.materia and request.tema:
-        tema_completo = f"{request.materia} - {request.tema}"
-
-    intento = StudentAttemptRequest(
-        student_id=request.student_id,
-        nombre=request.nombre,
-        puntaje=request.score,
-        tiempo_respuesta=request.time_spent,
-        errores=request.errors,
-        tema=tema_completo,
+    feedback = _procesar_intento_webhook(
+        db, request.student_id, request.nombre, request.score, request.time_spent,
+        request.errors, request.materia, request.tema
     )
 
-    feedback = procesar_intento(intento, db)
-
     return {
-        **feedback.dict(),
+        **feedback.model_dump(),
         "plataforma": "quizizz",
         "tipo_integracion": "webhook_json",
         "materia": request.materia,
@@ -900,7 +900,7 @@ def procesar_classcraft(
     feedback = procesar_intento(request, db)
     
     return {
-        **feedback.dict(),
+        **feedback.model_dump(),
         "plataforma": "classcraft",
         "classcraft_api": {
             "experience_points": feedback.puntos_obtenidos,
@@ -1102,7 +1102,7 @@ def test_kahoot_simulado(db: Session = Depends(get_db)):
         feedback = procesar_intento(request, db)
         resultados.append({
             "estudiante": datos["student_id"],
-            "feedback": feedback.dict(),
+            "feedback": feedback.model_dump(),
             "plataforma": "kahoot"
         })
     
