@@ -527,6 +527,27 @@
 
 <body>
 
+<!-- Login -->
+<div class="docente-container" id="loginContainer">
+    <h3 style="color: #333; margin-bottom: 10px;">🔐 Iniciar sesión (docente / admin)</h3>
+    <div class="form-group">
+        <label for="loginUsername">Usuario</label>
+        <input type="text" id="loginUsername" autocomplete="username">
+    </div>
+    <div class="form-group">
+        <label for="loginPassword">Contraseña</label>
+        <input type="password" id="loginPassword" autocomplete="current-password" onkeydown="if(event.key==='Enter'){event.preventDefault(); hacerLogin();}">
+    </div>
+    <button class="docente-btn" onclick="hacerLogin()">Iniciar sesión</button>
+    <p id="loginError" style="color:red;margin-top:10px;" hidden></p>
+</div>
+
+<!-- Barra de sesión activa -->
+<div class="docente-container" id="sesionInfo" hidden>
+    <p>Conectado como <strong id="sesionUsername"></strong> (<span id="sesionRole"></span>)</p>
+    <button class="docente-btn" onclick="cerrarSesion()">Cerrar sesión</button>
+</div>
+
 <div class="container">
     <!-- Chat -->
     <div class="chat-container">
@@ -682,13 +703,24 @@
                         <pre id="quizizzJson" style="font-size:11px;background:#f4f4f8;padding:8px;border-radius:6px;overflow-x:auto;white-space:pre-wrap;margin-top:6px;">--</pre>
                     </details>
                 </div>
+
+                <div class="integration-card" id="cargaArchivoSection" hidden>
+                    <h5>Carga masiva de archivo</h5>
+                    <p style="font-size:13px;color:#666;">
+                        Subí un Excel/CSV con resultados (columnas: student_id, materia, tema, puntaje, y opcionalmente
+                        nombre, tiempo_respuesta, errores). <a href="plantilla_carga_resultados.xlsx" download>Descargar plantilla</a>
+                    </p>
+                    <input type="file" id="archivoCarga" accept=".xlsx,.csv">
+                    <button class="docente-btn" onclick="cargarArchivo()" style="margin-top:8px;">Cargar archivo</button>
+                    <div class="integration-result" id="cargaArchivoResultado">Listo para subir.</div>
+                </div>
             </div>
         </div>
     </div>
 </div>
 
 <!-- Panel Docente -->
-<div class="docente-container">
+<div class="docente-container" id="panelDocente" hidden>
     <h3 style="color: #333; margin-bottom: 10px;">👩‍🏫 Panel Docente</h3>
     <p style="color: #666; font-size: 14px; margin-bottom: 10px;">
         Resumen del curso completo y estudiantes que necesitan atención prioritaria.
@@ -699,15 +731,64 @@
         <input type="text" id="docenteStudentIds" placeholder="Ej: A01,A02,A03">
     </div>
 
-    <div class="form-group">
-        <label for="docenteToken">Token de docente</label>
-        <input type="password" id="docenteToken" autocomplete="off" placeholder="Token proporcionado por el administrador">
-    </div>
-
     <button class="docente-btn" onclick="cargarResumenCurso()">Ver resumen del curso</button>
     <button class="docente-btn" onclick="cargarAlertas()">Ver alertas</button>
 
     <div id="docenteResultado"></div>
+</div>
+
+<!-- Panel Admin -->
+<div class="docente-container" id="adminContainer" hidden>
+    <h3 style="color: #333; margin-bottom: 10px;">🛠️ Panel Admin</h3>
+
+    <h4 style="margin-bottom:10px;">Crear docente / admin</h4>
+    <div class="form-group">
+        <label for="nuevoDocenteUsername">Usuario</label>
+        <input type="text" id="nuevoDocenteUsername">
+    </div>
+    <div class="form-group">
+        <label for="nuevoDocentePassword">Contraseña</label>
+        <input type="password" id="nuevoDocentePassword" autocomplete="new-password">
+    </div>
+    <div class="form-group">
+        <label for="nuevoDocenteRole">Rol</label>
+        <select id="nuevoDocenteRole">
+            <option value="docente">Docente</option>
+            <option value="admin">Admin</option>
+        </select>
+    </div>
+    <button class="docente-btn" onclick="crearDocente()">Crear cuenta</button>
+    <p id="crearDocenteMsg" style="margin-top:10px;" hidden></p>
+
+    <h4 style="margin-top:20px;margin-bottom:10px;">Cuentas existentes</h4>
+    <div id="listaDocentes"><p style="color:#666;">Cargando...</p></div>
+
+    <h4 style="margin-top:20px;margin-bottom:10px;">Configuración de LLM</h4>
+    <div class="form-group">
+        <label for="llmProvider">Proveedor (ai_provider)</label>
+        <input type="text" id="llmProvider">
+    </div>
+    <div class="form-group">
+        <label for="llmModel">Modelo (ai_model)</label>
+        <input type="text" id="llmModel">
+    </div>
+    <div class="form-group">
+        <label for="llmBaseUrl">Base URL (ai_base_url)</label>
+        <input type="text" id="llmBaseUrl">
+    </div>
+    <div class="form-group">
+        <label><input type="checkbox" id="llmEnabled"> IA habilitada</label>
+    </div>
+    <div class="form-group">
+        <label>API keys actuales (enmascaradas)</label>
+        <p id="llmKeysActuales" style="font-size:13px;color:#666;">--</p>
+    </div>
+    <div class="form-group">
+        <label for="llmApiKey">Nueva API key (opcional)</label>
+        <input type="password" id="llmApiKey" autocomplete="off" placeholder="Dejar vacío para no cambiarla">
+    </div>
+    <button class="docente-btn" onclick="guardarConfigLlm()">Guardar config LLM</button>
+    <p id="llmConfigMsg" style="margin-top:10px;" hidden></p>
 </div>
 
 <script>
@@ -715,6 +796,129 @@
 let erroresSeleccionados = [];
 let chatHistorial = [];
 let materiaSeleccionada = 'Matemáticas';
+let sesion = null; // { token, role, username }
+
+// ============ SESIÓN (login/logout) ============
+
+function cargarSesionGuardada() {
+    try {
+        let token = localStorage.getItem('authToken');
+        let role = localStorage.getItem('authRole');
+        let username = localStorage.getItem('authUsername');
+        if (token && role && username) {
+            sesion = { token, role, username };
+        }
+    } catch (error) {
+        console.warn('localStorage no disponible:', error);
+    }
+}
+
+function guardarSesion(data) {
+    sesion = { token: data.token, role: data.role, username: data.username };
+    try {
+        localStorage.setItem('authToken', sesion.token);
+        localStorage.setItem('authRole', sesion.role);
+        localStorage.setItem('authUsername', sesion.username);
+    } catch (error) {
+        console.warn('No se pudo guardar la sesión en localStorage:', error);
+    }
+}
+
+function limpiarSesionGuardada() {
+    try {
+        localStorage.removeItem('authToken');
+        localStorage.removeItem('authRole');
+        localStorage.removeItem('authUsername');
+    } catch (error) {
+        console.warn('No se pudo limpiar localStorage:', error);
+    }
+}
+
+function actualizarUISegunSesion() {
+    let haySesion = !!sesion;
+    document.getElementById('loginContainer').hidden = haySesion;
+    document.getElementById('sesionInfo').hidden = !haySesion;
+    document.getElementById('panelDocente').hidden = !haySesion;
+    document.getElementById('cargaArchivoSection').hidden = !haySesion;
+    document.getElementById('adminContainer').hidden = !(haySesion && sesion.role === 'admin');
+
+    if (haySesion) {
+        document.getElementById('sesionUsername').textContent = sesion.username;
+        document.getElementById('sesionRole').textContent = sesion.role;
+        if (sesion.role === 'admin') {
+            cargarDocentes();
+            cargarConfigLlm();
+        }
+    }
+}
+
+async function hacerLogin() {
+    let username = document.getElementById('loginUsername').value.trim();
+    let password = document.getElementById('loginPassword').value;
+    let errorEl = document.getElementById('loginError');
+    errorEl.hidden = true;
+
+    if (!username || !password) {
+        errorEl.textContent = 'Ingresa usuario y contraseña.';
+        errorEl.hidden = false;
+        return;
+    }
+
+    try {
+        let response = await fetch('http://127.0.0.1:8000/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, password })
+        });
+
+        if (!response.ok) {
+            throw new Error(response.status === 401 ? 'Usuario o contraseña incorrectos.' : `Error: ${response.status}`);
+        }
+
+        let data = await response.json();
+        guardarSesion(data);
+        document.getElementById('loginPassword').value = '';
+        actualizarUISegunSesion();
+    } catch (error) {
+        errorEl.textContent = error.message;
+        errorEl.hidden = false;
+    }
+}
+
+async function cerrarSesion() {
+    if (sesion) {
+        try {
+            await fetch('http://127.0.0.1:8000/auth/logout', {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${sesion.token}` }
+            });
+        } catch (error) {
+            console.warn('Error al cerrar sesión en el servidor:', error);
+        }
+    }
+    sesion = null;
+    limpiarSesionGuardada();
+    actualizarUISegunSesion();
+}
+
+function sesionExpirada() {
+    sesion = null;
+    limpiarSesionGuardada();
+    actualizarUISegunSesion();
+    alert('Tu sesión expiró. Volvé a loguearte.');
+}
+
+// fetch autenticado con el token de sesión; si el backend devuelve 401, cierra la sesión local.
+async function fetchConSesion(url, options = {}) {
+    options.headers = Object.assign({}, options.headers, {
+        'Authorization': `Bearer ${sesion ? sesion.token : ''}`
+    });
+    let response = await fetch(url, options);
+    if (response.status === 401) {
+        sesionExpirada();
+    }
+    return response;
+}
 
 function escapeHtml(texto) {
     return String(texto ?? '').replace(/[&<>"']/g, character => ({
@@ -1030,10 +1234,12 @@ function limpiar() {
     document.getElementById("quizizzResult").textContent = "Listo para probar.";
 }
 
-// Cargar estadísticas iniciales
+// Cargar estadísticas iniciales y sesión guardada
 window.addEventListener('load', () => {
     actualizarEstadisticas('A01');
     agregarMensaje("Hola, soy tu chatbot educativo. Pregúntame qué tema quieres repasar o qué error no entiendes.", "bot");
+    cargarSesionGuardada();
+    actualizarUISegunSesion();
 });
 
 // ============ PANEL DOCENTE ============
@@ -1077,9 +1283,7 @@ async function cargarResumenCurso() {
     let contenedor = document.getElementById("docenteResultado");
     contenedor.innerHTML = "<p style='margin-top:10px;'>Cargando...</p>";
     try {
-        let response = await fetch(`http://127.0.0.1:8000/docente/resumen-curso${idsDocenteQuery()}`, {
-            headers: { "X-Role-Token": document.getElementById("docenteToken").value }
-        });
+        let response = await fetchConSesion(`http://127.0.0.1:8000/docente/resumen-curso${idsDocenteQuery()}`);
         if (!response.ok) throw new Error(`Error: ${response.status}`);
         let data = await response.json();
         contenedor.innerHTML = `
@@ -1097,9 +1301,7 @@ async function cargarAlertas() {
     let contenedor = document.getElementById("docenteResultado");
     contenedor.innerHTML = "<p style='margin-top:10px;'>Cargando...</p>";
     try {
-        let response = await fetch(`http://127.0.0.1:8000/docente/alertas${idsDocenteQuery()}`, {
-            headers: { "X-Role-Token": document.getElementById("docenteToken").value }
-        });
+        let response = await fetchConSesion(`http://127.0.0.1:8000/docente/alertas${idsDocenteQuery()}`);
         if (!response.ok) throw new Error(`Error: ${response.status}`);
         let data = await response.json();
         contenedor.innerHTML = `
@@ -1109,6 +1311,198 @@ async function cargarAlertas() {
     } catch (error) {
         contenedor.innerHTML = "<p style='color:red;margin-top:10px;'>Error al cargar las alertas.</p>";
         console.error(error);
+    }
+}
+
+// ============ PANEL ADMIN ============
+
+async function cargarDocentes() {
+    let contenedor = document.getElementById("listaDocentes");
+    contenedor.innerHTML = "<p style='color:#666;'>Cargando...</p>";
+    try {
+        let response = await fetchConSesion("http://127.0.0.1:8000/admin/docentes");
+        if (!response.ok) throw new Error(`Error: ${response.status}`);
+        let data = await response.json();
+
+        if (!data || data.length === 0) {
+            contenedor.innerHTML = "<p style='color:#666;'>No hay cuentas creadas todavía.</p>";
+            return;
+        }
+
+        let filas = data.map(d => `
+            <tr>
+                <td>${escapeHtml(d.username)}</td>
+                <td>${escapeHtml(d.role)}</td>
+                <td>${d.activo ? "Activo" : "Inactivo"}</td>
+                <td><button class="docente-btn" onclick="toggleDocenteActivo(${d.id}, ${!d.activo})">${d.activo ? "Desactivar" : "Activar"}</button></td>
+            </tr>
+        `).join("");
+
+        contenedor.innerHTML = `
+            <table>
+                <thead><tr><th>Usuario</th><th>Rol</th><th>Estado</th><th></th></tr></thead>
+                <tbody>${filas}</tbody>
+            </table>
+        `;
+    } catch (error) {
+        contenedor.innerHTML = "<p style='color:red;'>Error al cargar las cuentas.</p>";
+        console.error(error);
+    }
+}
+
+async function crearDocente() {
+    let username = document.getElementById("nuevoDocenteUsername").value.trim();
+    let password = document.getElementById("nuevoDocentePassword").value;
+    let role = document.getElementById("nuevoDocenteRole").value;
+    let msg = document.getElementById("crearDocenteMsg");
+
+    if (!username || !password) {
+        msg.textContent = "Usuario y contraseña son obligatorios.";
+        msg.style.color = "red";
+        msg.hidden = false;
+        return;
+    }
+
+    try {
+        let response = await fetchConSesion("http://127.0.0.1:8000/admin/docentes", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username, password, role })
+        });
+        if (!response.ok) {
+            let detalle = await response.json().catch(() => ({}));
+            throw new Error(detalle.detail || `Error: ${response.status}`);
+        }
+
+        msg.textContent = "Cuenta creada correctamente.";
+        msg.style.color = "green";
+        msg.hidden = false;
+        document.getElementById("nuevoDocenteUsername").value = "";
+        document.getElementById("nuevoDocentePassword").value = "";
+        cargarDocentes();
+    } catch (error) {
+        msg.textContent = escapeHtml(error.message);
+        msg.style.color = "red";
+        msg.hidden = false;
+    }
+}
+
+async function toggleDocenteActivo(id, nuevoEstado) {
+    try {
+        let response = await fetchConSesion(`http://127.0.0.1:8000/admin/docentes/${id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ activo: nuevoEstado })
+        });
+        if (!response.ok) {
+            let detalle = await response.json().catch(() => ({}));
+            throw new Error(detalle.detail || `Error: ${response.status}`);
+        }
+        cargarDocentes();
+    } catch (error) {
+        alert("Error al actualizar la cuenta: " + error.message);
+    }
+}
+
+async function cargarConfigLlm() {
+    try {
+        let response = await fetchConSesion("http://127.0.0.1:8000/admin/config/llm");
+        if (!response.ok) throw new Error(`Error: ${response.status}`);
+        let data = await response.json();
+
+        document.getElementById("llmProvider").value = data.ai_provider || "";
+        document.getElementById("llmModel").value = data.ai_model || "";
+        document.getElementById("llmBaseUrl").value = data.ai_base_url || "";
+        document.getElementById("llmEnabled").checked = !!data.ai_enabled;
+
+        let keys = [
+            data.openai_api_key ? `OpenAI: ${data.openai_api_key}` : null,
+            data.anthropic_api_key ? `Anthropic: ${data.anthropic_api_key}` : null,
+            data.gemini_api_key ? `Gemini: ${data.gemini_api_key}` : null,
+            data.ai_api_key ? `Otro: ${data.ai_api_key}` : null,
+        ].filter(Boolean);
+        document.getElementById("llmKeysActuales").textContent = keys.length > 0
+            ? keys.map(escapeHtml).join(" | ")
+            : "Ninguna configurada";
+    } catch (error) {
+        console.error("Error al cargar config LLM:", error);
+    }
+}
+
+async function guardarConfigLlm() {
+    let msg = document.getElementById("llmConfigMsg");
+    let body = {
+        ai_enabled: document.getElementById("llmEnabled").checked,
+        ai_provider: document.getElementById("llmProvider").value.trim() || null,
+        ai_model: document.getElementById("llmModel").value.trim() || null,
+        ai_base_url: document.getElementById("llmBaseUrl").value.trim() || null,
+    };
+    let apiKey = document.getElementById("llmApiKey").value;
+    if (apiKey) {
+        body.api_key = apiKey;
+    }
+
+    try {
+        let response = await fetchConSesion("http://127.0.0.1:8000/admin/config/llm", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body)
+        });
+        if (!response.ok) {
+            let detalle = await response.json().catch(() => ({}));
+            throw new Error(detalle.detail || `Error: ${response.status}`);
+        }
+
+        document.getElementById("llmApiKey").value = "";
+        msg.textContent = "Configuración guardada.";
+        msg.style.color = "green";
+        msg.hidden = false;
+        cargarConfigLlm();
+    } catch (error) {
+        msg.textContent = escapeHtml(error.message);
+        msg.style.color = "red";
+        msg.hidden = false;
+    }
+}
+
+// ============ CARGA MASIVA DE ARCHIVO ============
+
+async function cargarArchivo() {
+    let input = document.getElementById("archivoCarga");
+    let resultado = document.getElementById("cargaArchivoResultado");
+
+    if (!input.files || input.files.length === 0) {
+        resultado.textContent = "Seleccioná un archivo primero.";
+        return;
+    }
+
+    let formData = new FormData();
+    formData.append("archivo", input.files[0]);
+    resultado.textContent = "Subiendo...";
+
+    try {
+        let response = await fetchConSesion("http://127.0.0.1:8000/integraciones/carga-manual/upload", {
+            method: "POST",
+            body: formData
+        });
+        if (!response.ok) {
+            let detalle = await response.json().catch(() => ({}));
+            throw new Error(detalle.detail || `Error: ${response.status}`);
+        }
+
+        let data = await response.json();
+        let erroresHtml = (data.errores || [])
+            .map(e => `<li>Fila ${escapeHtml(e.fila)}: ${escapeHtml(e.motivo)}</li>`)
+            .join("");
+
+        resultado.innerHTML = `
+            <strong>${escapeHtml(data.total_filas)}</strong> filas totales -
+            <strong>${escapeHtml(data.exitosas)}</strong> exitosas -
+            <strong>${escapeHtml(data.fallidas)}</strong> fallidas
+            ${erroresHtml ? `<ul style="margin-top:8px;">${erroresHtml}</ul>` : ""}
+        `;
+    } catch (error) {
+        resultado.textContent = "Error: " + error.message;
     }
 }
 
