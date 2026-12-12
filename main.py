@@ -1,17 +1,19 @@
-from fastapi import FastAPI, Depends, HTTPException, Query
+from fastapi import FastAPI, Depends, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 from typing import Optional
 import json
 
-from database import get_db, init_db, get_db_info
-from models import StudentProfile, AttemptHistory, Achievement, DailyStreak, AgentMessage
+import auth
+from database import SessionLocal, get_db, init_db, get_db_info
+from models import AccountUser, StudentProfile, AttemptHistory, Achievement, DailyStreak, AgentMessage
 from schemas import (
     StudentAttemptRequest, FeedbackResponse, StudentProgressResponse,
     AttemptHistoryResponse, StudentProfileResponse, AchievementResponse,
     ChatMessageRequest, ChatMessageResponse,
-    KahootWebhookRequest, QuizizzWebhookRequest
+    KahootWebhookRequest, QuizizzWebhookRequest,
+    LoginRequest, LoginResponse, MeResponse
 )
 from analytics import StudentAnalytics
 from ai_engine import get_ai_engine
@@ -41,7 +43,7 @@ app.add_middleware(
     allow_origins=cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "X-Role-Token"],
+    allow_headers=["Content-Type", "X-Role-Token", "Authorization"],
 )
 
 # ============ STARTUP ============
@@ -50,6 +52,11 @@ app.add_middleware(
 def startup_event():
     """Inicializar BD al arrancar"""
     init_db()
+    db = SessionLocal()
+    try:
+        auth.seed_admin_if_needed(db)
+    finally:
+        db.close()
     print(f"✓ BD inicializada: {get_db_info()}")
 
 
@@ -435,7 +442,6 @@ def _resumen_individual(db: Session, student_id: str) -> Optional[dict]:
 
 def _require_role_token(role: str):
     import hmac
-    from fastapi import Header
 
     def validate_token(x_role_token: Optional[str] = Header(None)):
         if not x_role_token:
@@ -452,8 +458,49 @@ def _require_role_token(role: str):
     return validate_token
 
 
-require_docente = _require_role_token("docente")
+# El token de servicio por env var sigue igual para webhooks server-to-server.
 require_integracion = _require_role_token("integracion")
+
+
+def _bearer_token(authorization: Optional[str] = Header(None)) -> str:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Invalid or missing session token")
+    return authorization.split(" ", 1)[1].strip()
+
+
+def require_docente(
+    token: str = Depends(_bearer_token), db: Session = Depends(get_db)
+) -> AccountUser:
+    """Login real por sesión: acepta rol docente o admin."""
+    user = auth.validate_session(db, token)
+    if not user or user.role not in ("docente", "admin"):
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+    return user
+
+
+# ============ AUTENTICACIÓN (docente/admin) ============
+
+@app.post("/auth/login", response_model=LoginResponse)
+def login(request: LoginRequest, db: Session = Depends(get_db)):
+    """Login de docente/admin con usuario y contraseña."""
+    user = auth.login(db, request.username, request.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    token = auth.create_session(db, user)
+    return LoginResponse(token=token, role=user.role, username=user.username)
+
+
+@app.post("/auth/logout")
+def logout(token: str = Depends(_bearer_token), db: Session = Depends(get_db)):
+    """Invalida la sesión actual."""
+    auth.invalidate_session(db, token)
+    return {"detail": "logged out"}
+
+
+@app.get("/auth/me", response_model=MeResponse)
+def me(user: AccountUser = Depends(require_docente)):
+    """Usuario actual a partir de la sesión (útil para el frontend)."""
+    return MeResponse(username=user.username, role=user.role)
 
 
 @app.get("/docente/resumen-curso", dependencies=[Depends(require_docente)])

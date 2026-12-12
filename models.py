@@ -99,6 +99,37 @@ class AgentMessage(Base):
         return f"<AgentMessage {self.student_id} - {self.rol}>"
 
 
+class AccountUser(Base):
+    """Cuenta de usuario humano (docente/admin) con login real."""
+    __tablename__ = "account_users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String, unique=True, index=True)
+    password_hash = Column(String)
+    password_salt = Column(String)
+    role = Column(String)  # "docente" o "admin"
+    activo = Column(Boolean, default=True)
+    creado_en = Column(DateTime, default=datetime.utcnow)
+
+    def __repr__(self):
+        return f"<AccountUser {self.username} - {self.role}>"
+
+
+class UserSession(Base):
+    """Sesión activa (token de sesión, se guarda su hash)."""
+    __tablename__ = "user_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    token_hash = Column(String, unique=True, index=True)
+    user_id = Column(Integer, ForeignKey("account_users.id"), index=True)
+    expira_en = Column(DateTime)
+
+    usuario = relationship("AccountUser")
+
+    def __repr__(self):
+        return f"<UserSession user_id={self.user_id}>"
+
+
 @event.listens_for(Base.metadata, "before_create")
 def migrate_attempt_history(metadata, connection, **kwargs):
     """Add optional attempt fields when create_all opens an existing database."""

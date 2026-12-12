@@ -20,9 +20,11 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+import auth
 import main
 from ai_engine import AIFeedbackEngine
 from database import Base, get_db
+from models import AccountUser, UserSession
 from schemas import FeedbackResponse
 
 
@@ -33,10 +35,10 @@ class AuthenticationTests(unittest.TestCase):
             "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
         )
         Base.metadata.create_all(cls.engine)
-        factory = sessionmaker(bind=cls.engine)
+        cls.factory = sessionmaker(bind=cls.engine)
 
         def test_db():
-            with factory() as session:
+            with cls.factory() as session:
                 yield session
 
         main.app.dependency_overrides[get_db] = test_db
@@ -51,38 +53,58 @@ class AuthenticationTests(unittest.TestCase):
 
     def setUp(self):
         env = patch.dict(os.environ, {
-            "DOCENTE_API_TOKEN": "test-teacher-secret",
             "INTEGRACION_API_TOKEN": "test-service-secret",
         })
         env.start()
         self.addCleanup(env.stop)
+        self.addCleanup(self._limpiar_cuentas)
+
+    def _limpiar_cuentas(self):
+        with self.factory() as session:
+            session.query(UserSession).delete()
+            session.query(AccountUser).delete()
+            session.commit()
+
+    def _crear_cuenta_docente(self, username="profe-test", password="clave-test", role="docente"):
+        password_hash, password_salt = auth.create_password(password)
+        with self.factory() as session:
+            session.add(AccountUser(
+                username=username, password_hash=password_hash,
+                password_salt=password_salt, role=role, activo=True,
+            ))
+            session.commit()
+        login = self.client.post("/auth/login", json={"username": username, "password": password})
+        return login.json()["token"]
 
     def test_teacher_missing_token(self):
         for path in ("/docente/resumen-curso", "/docente/alertas"):
             with self.subTest(path=path):
                 self.assertEqual(self.client.get(path).status_code, 401)
 
-    def test_teacher_wrong_role_or_token(self):
-        for token in ("wrong", "test-service-secret"):
-            with self.subTest(token=token):
+    def test_teacher_wrong_or_foreign_token(self):
+        for headers in (
+            {"Authorization": "Bearer not-a-real-token"},
+            {"X-Role-Token": "test-service-secret"},  # el token de integración no sirve para docente
+        ):
+            with self.subTest(headers=headers):
                 self.assertEqual(self.client.get(
-                    "/docente/resumen-curso", headers={"X-Role-Token": token}
+                    "/docente/resumen-curso", headers=headers
                 ).status_code, 401)
 
-    def test_teacher_valid_token(self):
+    def test_teacher_valid_login_session(self):
+        token = self._crear_cuenta_docente(role="docente")
         response = self.client.get(
-            "/docente/resumen-curso", headers={"X-Role-Token": "test-teacher-secret"}
+            "/docente/resumen-curso", headers={"Authorization": f"Bearer {token}"}
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["estudiantes"], [])
 
-    def test_missing_or_shared_configuration_fails_closed(self):
-        for value in ("", "test-service-secret"):
-            with self.subTest(value=value), patch.dict(os.environ, {"DOCENTE_API_TOKEN": value}):
-                response = self.client.get(
-                    "/docente/resumen-curso", headers={"X-Role-Token": "test-service-secret"}
-                )
-                self.assertEqual(response.status_code, 503)
+    def test_admin_login_session_also_allowed(self):
+        token = self._crear_cuenta_docente(username="admin-test", role="admin")
+        response = self.client.get(
+            "/docente/resumen-curso", headers={"Authorization": f"Bearer {token}"}
+        )
+        self.assertEqual(response.status_code, 200)
 
     def test_webhooks_require_service_token(self):
         feedback = FeedbackResponse(

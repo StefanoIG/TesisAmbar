@@ -32,6 +32,25 @@ class StudentAttemptRequest(BaseModel):
         }
 
 
+class LoginRequest(BaseModel):
+    """Request de login para docente/admin"""
+    username: str = Field(..., min_length=1, example="admin")
+    password: str = Field(..., min_length=1, example="changeme123")
+
+
+class LoginResponse(BaseModel):
+    """Respuesta de login exitoso"""
+    token: str
+    role: str
+    username: str
+
+
+class MeResponse(BaseModel):
+    """Usuario actual a partir de la sesión"""
+    username: str
+    role: str
+
+
 class ChatMessageRequest(BaseModel):
     """Request para conversar con el agente educativo"""
     student_id: str = Field(..., example="A01")
