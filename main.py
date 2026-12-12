@@ -24,12 +24,24 @@ app = FastAPI(
 )
 
 # CORS - Permitir requests desde frontend
+import os
+
+cors_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv(
+        "CORS_ORIGINS", "http://localhost:5500,http://127.0.0.1:5500"
+    ).split(",")
+    if origin.strip()
+]
+if any("*" in origin or origin == "null" for origin in cors_origins):
+    raise ValueError("CORS_ORIGINS must contain explicit trusted origins")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-Role-Token"],
 )
 
 # ============ STARTUP ============
@@ -366,7 +378,30 @@ def _resumen_individual(db: Session, student_id: str) -> Optional[dict]:
     }
 
 
-@app.get("/docente/resumen-curso")
+def _require_role_token(role: str):
+    import hmac
+    from fastapi import Header
+
+    def validate_token(x_role_token: Optional[str] = Header(None)):
+        if not x_role_token:
+            raise HTTPException(status_code=401, detail="Invalid or missing role token")
+        expected = os.getenv(f"{role.upper()}_API_TOKEN", "")
+        other_role = "INTEGRACION" if role == "docente" else "DOCENTE"
+        other = os.getenv(f"{other_role}_API_TOKEN", "")
+        if not expected or (other and hmac.compare_digest(expected.encode(), other.encode())):
+            raise HTTPException(status_code=503, detail="Role token configuration unavailable")
+        if not x_role_token or not hmac.compare_digest(x_role_token.encode(), expected.encode()):
+            raise HTTPException(status_code=401, detail="Invalid or missing role token")
+        return role
+
+    return validate_token
+
+
+require_docente = _require_role_token("docente")
+require_integracion = _require_role_token("integracion")
+
+
+@app.get("/docente/resumen-curso", dependencies=[Depends(require_docente)])
 def resumen_curso(
     student_ids: Optional[str] = Query(
         None,
@@ -398,7 +433,7 @@ def resumen_curso(
     }
 
 
-@app.get("/docente/alertas")
+@app.get("/docente/alertas", dependencies=[Depends(require_docente)])
 def alertas_curso(
     student_ids: Optional[str] = Query(
         None,
@@ -525,7 +560,7 @@ def chatbot_mensaje(request: ChatMessageRequest, db: Session = Depends(get_db)):
 # formulario para imitar lo que la plataforma real enviaría; no hay conexión
 # real a los servidores de Kahoot/Quizizz (no ofrecen webhooks públicos).
 
-@app.post("/integraciones/kahoot/webhook")
+@app.post("/integraciones/kahoot/webhook", dependencies=[Depends(require_integracion)])
 def procesar_kahoot_webhook(request: KahootWebhookRequest, db: Session = Depends(get_db)):
     """Webhook JSON para Kahoot adaptado al contexto educativo."""
     tema_completo = request.tema or request.materia or "General"
@@ -563,7 +598,7 @@ def procesar_kahoot_webhook(request: KahootWebhookRequest, db: Session = Depends
     }
 
 
-@app.post("/integraciones/quizizz/webhook")
+@app.post("/integraciones/quizizz/webhook", dependencies=[Depends(require_integracion)])
 def procesar_quizizz_webhook(request: QuizizzWebhookRequest, db: Session = Depends(get_db)):
     """Webhook JSON para Quizizz adaptado al entorno educativo."""
     tema_completo = request.tema or request.materia or "General"

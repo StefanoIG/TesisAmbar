@@ -4,19 +4,33 @@ Si no hay API key o falla el proveedor, retorna None y se usa feedback por regla
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 from typing import Dict, List, Optional
+
+
+logger = logging.getLogger(__name__)
 
 
 class AIFeedbackEngine:
     def __init__(self) -> None:
         self.ai_enabled = os.getenv("AI_ENABLED", "false").lower() == "true"
         self.provider = os.getenv("AI_PROVIDER", "openai").lower()
-        self.model = os.getenv("AI_MODEL", "gpt-4o-mini")
+        self.model = os.getenv("AI_MODEL") or ("llama3.2" if self.provider == "local_ollama" else "gpt-4o-mini")
+        self.ollama_base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
         self.openai_api_key = os.getenv("OPENAI_API_KEY", "")
         self.anthropic_api_key = os.getenv("ANTHROPIC_API_KEY", "")
         self.gemini_api_key = os.getenv("GEMINI_API_KEY", "") or os.getenv("GOOGLE_API_KEY", "")
+
+    def _log_failure(self, stage: str, exc: Optional[Exception] = None) -> None:
+        # Do not log exception messages: URLs may contain keys or student data.
+        status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+        logger.warning(
+            "AI provider failure provider=%s stage=%s error=%s status=%s",
+            self.provider, stage, type(exc).__name__ if exc else "InvalidResponse",
+            status if isinstance(status, int) else "unknown",
+        )
 
     def _build_prompt(
         self,
@@ -217,37 +231,44 @@ class AIFeedbackEngine:
 
         txt = (raw_text or "").strip()
         if not txt:
+            self._log_failure("empty_response")
             return None
 
         start = txt.find("{")
         end = txt.rfind("}")
         if start == -1 or end == -1 or end <= start:
+            self._log_failure("invalid_json")
             return None
 
         try:
             data = json.loads(txt[start : end + 1])
-        except Exception:
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
             return None
 
         if not isinstance(data, dict):
+            self._log_failure("invalid_object")
             return None
 
         parsed: Dict[str, str] = {}
         for key in required_keys:
             value = data.get(key)
-            if value is None or str(value).strip() == "":
+            if not isinstance(value, str) or not value.strip():
+                self._log_failure("invalid_field")
                 return None
-            parsed[key] = str(value).strip()
+            parsed[key] = value.strip()
 
         return parsed
 
     def _generate_openai(self, prompt: str) -> Optional[Dict[str, str]]:
         if not self.openai_api_key:
+            self._log_failure("missing_api_key")
             return None
 
         try:
             from openai import OpenAI
-        except Exception:
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
             return None
 
         try:
@@ -265,16 +286,19 @@ class AIFeedbackEngine:
             )
             text = result.choices[0].message.content if result.choices else ""
             return self._parse_json_like(text or "")
-        except Exception:
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
             return None
 
     def _generate_anthropic(self, prompt: str) -> Optional[Dict[str, str]]:
         if not self.anthropic_api_key:
+            self._log_failure("missing_api_key")
             return None
 
         try:
             import anthropic
-        except Exception:
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
             return None
 
         try:
@@ -291,11 +315,13 @@ class AIFeedbackEngine:
                     if getattr(part, "type", "") == "text":
                         text += getattr(part, "text", "")
             return self._parse_json_like(text)
-        except Exception:
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
             return None
 
     def _generate_gemini(self, prompt: str) -> Optional[Dict[str, str]]:
         if not self.gemini_api_key:
+            self._log_failure("missing_api_key")
             return None
 
         import json
@@ -330,18 +356,22 @@ class AIFeedbackEngine:
         try:
             with request.urlopen(req, timeout=20) as response:
                 body = response.read().decode("utf-8")
-        except error.URLError:
+        except error.URLError as exc:
+            self._log_failure("network", exc)
             return None
-        except Exception:
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
             return None
 
         try:
             data = json.loads(body)
-        except Exception:
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
             return None
 
         candidates = data.get("candidates") if isinstance(data, dict) else None
-        if not candidates:
+        if not isinstance(candidates, list) or not candidates:
+            self._log_failure("missing_candidates")
             return None
 
         content = candidates[0].get("content") if isinstance(candidates[0], dict) else None
@@ -356,11 +386,13 @@ class AIFeedbackEngine:
 
     def _generate_chat_openai(self, prompt: str) -> Optional[Dict[str, str]]:
         if not self.openai_api_key:
+            self._log_failure("missing_api_key")
             return None
 
         try:
             from openai import OpenAI
-        except Exception:
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
             return None
 
         try:
@@ -377,17 +409,20 @@ class AIFeedbackEngine:
             data = self._parse_json_fields(text or "", ("respuesta",))
             if data:
                 return data
-            return {"respuesta": str(text).strip()}
-        except Exception:
+            return None
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
             return None
 
     def _generate_chat_anthropic(self, prompt: str) -> Optional[Dict[str, str]]:
         if not self.anthropic_api_key:
+            self._log_failure("missing_api_key")
             return None
 
         try:
             import anthropic
-        except Exception:
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
             return None
 
         try:
@@ -406,12 +441,14 @@ class AIFeedbackEngine:
             data = self._parse_json_fields(text, ("respuesta",))
             if data:
                 return data
-            return {"respuesta": text.strip()}
-        except Exception:
+            return None
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
             return None
 
     def _generate_chat_gemini(self, prompt: str) -> Optional[Dict[str, str]]:
         if not self.gemini_api_key:
+            self._log_failure("missing_api_key")
             return None
 
         import json
@@ -444,18 +481,22 @@ class AIFeedbackEngine:
         try:
             with request.urlopen(req, timeout=20) as response:
                 body = response.read().decode("utf-8")
-        except error.URLError:
+        except error.URLError as exc:
+            self._log_failure("network", exc)
             return None
-        except Exception:
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
             return None
 
         try:
             data = json.loads(body)
-        except Exception:
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
             return None
 
         candidates = data.get("candidates") if isinstance(data, dict) else None
-        if not candidates:
+        if not isinstance(candidates, list) or not candidates:
+            self._log_failure("missing_candidates")
             return None
 
         content = candidates[0].get("content") if isinstance(candidates[0], dict) else None
@@ -469,7 +510,37 @@ class AIFeedbackEngine:
         data = self._parse_json_fields(text, ("respuesta",))
         if data:
             return data
-        return {"respuesta": text.strip()}
+        return None
+
+    def _generate_ollama(
+        self, prompt: str, required_keys: tuple[str, ...] = ("mensaje", "recomendacion"),
+    ) -> Optional[Dict[str, str]]:
+        import json
+        from urllib import request
+
+        payload = {
+            "model": self.model,
+            "prompt": prompt,
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": 0.3, "num_predict": 256},
+        }
+        try:
+            req = request.Request(
+                f"{self.ollama_base_url}/api/generate",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with request.urlopen(req, timeout=20) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            if not isinstance(data, dict) or not isinstance(data.get("response"), str):
+                self._log_failure("invalid_ollama_response")
+                return None
+            return self._parse_json_fields(data["response"], required_keys)
+        except Exception as exc:
+            self._log_failure("request_or_parse", exc)
+            return None
 
     def generar_feedback(
         self,
@@ -509,7 +580,10 @@ class AIFeedbackEngine:
             ai_data = self._generate_anthropic(prompt)
         elif self.provider == "gemini":
             ai_data = self._generate_gemini(prompt)
+        elif self.provider == "local_ollama":
+            ai_data = self._generate_ollama(prompt)
         else:
+            self._log_failure("unsupported_provider")
             ai_data = None
 
         if not ai_data:
@@ -539,7 +613,10 @@ class AIFeedbackEngine:
             ai_data = self._generate_chat_anthropic(prompt)
         elif self.provider == "gemini":
             ai_data = self._generate_chat_gemini(prompt)
+        elif self.provider == "local_ollama":
+            ai_data = self._generate_ollama(prompt, ("respuesta",))
         else:
+            self._log_failure("unsupported_provider")
             ai_data = None
 
         if not ai_data:
