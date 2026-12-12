@@ -2,9 +2,6 @@
 import json
 import os
 from pathlib import Path
-import re
-import shutil
-import subprocess
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
@@ -282,21 +279,21 @@ class OllamaTests(unittest.TestCase):
 
 
 class HtmlEscapingTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("node"), "Node unavailable: actual JavaScript escaping test skipped")
-    def test_actual_escape_html_function(self):
-        html = (ROOT / "index.html").read_text(encoding="utf-8")
-        match = re.search(r"function escapeHtml\(texto\) \{.*?\n\}", html, re.S)
-        self.assertIsNotNone(match)
-        payload = '<img src="x" onerror=alert(1)> & <script>bad()</script>\''
-        script = match.group(0) + "\nconsole.log(JSON.stringify([escapeHtml(" + json.dumps(payload) + "), escapeHtml(null)]));"
-        result = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, check=True)
-        escaped, empty = json.loads(result.stdout)
-        self.assertNotIn("<", escaped)
-        self.assertIn("&lt;img", escaped)
-        self.assertIn("&amp;", escaped)
-        self.assertIn("&quot;", escaped)
-        self.assertIn("&#39;", escaped)
-        self.assertEqual(empty, "")
+    """El frontend es una SPA de React (carpeta frontend/): React escapa texto dinámico por
+    defecto, así que el invariante de seguridad real es que ningún componente use el escape
+    hatch que desactiva eso (dangerouslySetInnerHTML) con datos del backend u otro usuario."""
+
+    def test_no_component_opts_out_of_react_escaping(self):
+        src_dir = ROOT / "frontend" / "src"
+        self.assertTrue(src_dir.is_dir(), "frontend/src no existe")
+        componentes = list(src_dir.rglob("*.jsx")) + list(src_dir.rglob("*.js"))
+        self.assertGreater(len(componentes), 0, "no se encontraron componentes para revisar")
+        for archivo in componentes:
+            contenido = archivo.read_text(encoding="utf-8")
+            self.assertNotIn(
+                "dangerouslySetInnerHTML", contenido,
+                f"{archivo.relative_to(ROOT)} usa dangerouslySetInnerHTML: revisar riesgo de XSS"
+            )
 
 
 if __name__ == "__main__":
