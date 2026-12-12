@@ -148,7 +148,8 @@ class FeedbackResponse(BaseModel):
     nivel_actual: Optional[str] = None
     puntos_obtenidos: int
     insignias_desbloqueadas: Optional[List[str]] = None
-    
+    fuente: str = "reglas"  # "reglas" o "ia", según qué generó el feedback
+
     class Config:
         json_schema_extra = {
             "example": {

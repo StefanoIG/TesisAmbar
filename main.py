@@ -299,7 +299,8 @@ def _procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_
         nivel=nivel,
         nivel_actual=estudiante.nivel_actual,
         puntos_obtenidos=puntos_obtenidos,
-        insignias_desbloqueadas=insignias_nuevas if insignias_nuevas else None
+        insignias_desbloqueadas=insignias_nuevas if insignias_nuevas else None,
+        fuente=feedback_datos.get("fuente", "reglas")
     )
     nuevo_intento.feedback_json = respuesta.model_dump_json()
     db.commit()
