@@ -4,11 +4,11 @@ es solo la herramienta que produjo el .xlsx commiteado). Correr: python generar_
 """
 import openpyxl
 
-COLUMNAS = ["student_id", "nombre", "materia", "tema", "puntaje", "tiempo_respuesta", "errores"]
+COLUMNAS = ["student_id", "nombre", "materia", "tema", "puntaje", "tiempo_respuesta", "errores", "fecha"]
 EJEMPLOS = [
-    ["A01", "Juan Pérez", "Matemáticas", "Ecuaciones", 85, 42.5, ""],
-    ["A02", "Ana Gómez", "Matemáticas", "Ecuaciones", 63, 58.0, "Signos, Despeje"],
-    ["A03", "Luis Torres", "Historia", "Revolución Francesa", 91, 30.2, ""],
+    ["A01", "Juan Pérez", "Matemáticas", "Ecuaciones", 85, 42.5, "", ""],
+    ["A02", "Ana Gómez", "Matemáticas", "Ecuaciones", 63, 58.0, "Signos, Despeje", "2024-03-15"],
+    ["A03", "Luis Torres", "Historia", "Revolución Francesa", 91, 30.2, "", ""],
 ]
 
 wb = openpyxl.Workbook()

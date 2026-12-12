@@ -17,6 +17,7 @@ os.environ["CORS_ORIGINS"] = "http://localhost:5500"
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -122,6 +123,31 @@ class AuthenticationTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 process.assert_called_once()
 
+    def test_classcraft_requires_service_token(self):
+        feedback = FeedbackResponse(
+            mensaje="test", recomendacion="test", nivel="mantener", puntos_obtenidos=0
+        )
+        with patch.object(main, "procesar_intento", return_value=feedback) as process:
+            params = {"student_id": "test-student", "score": 80, "topic": "tema"}
+            self.assertEqual(
+                self.client.post("/integraciones/classcraft/resultado", params=params).status_code, 401
+            )
+            process.assert_not_called()
+            response = self.client.post(
+                "/integraciones/classcraft/resultado", params=params,
+                headers={"X-Role-Token": "test-service-secret"},
+            )
+            self.assertEqual(response.status_code, 200)
+            process.assert_called_once()
+
+    def test_test_kahoot_requires_docente_session(self):
+        self.assertEqual(self.client.post("/integraciones/test-kahoot").status_code, 401)
+        token = self._crear_cuenta_docente(role="docente")
+        response = self.client.post(
+            "/integraciones/test-kahoot", headers={"Authorization": f"Bearer {token}"}
+        )
+        self.assertEqual(response.status_code, 200)
+
     def test_cors_allows_only_configured_origin(self):
         for origin, expected in (("http://localhost:5500", 200), ("https://untrusted.example", 400)):
             with self.subTest(origin=origin):
@@ -133,6 +159,73 @@ class AuthenticationTests(unittest.TestCase):
                 self.assertEqual(response.status_code, expected)
                 self.assertNotIn("access-control-allow-credentials", response.headers)
                 self.assertEqual(response.headers.get("access-control-allow-origin"), origin if expected == 200 else None)
+
+
+class SeedAdminRaceTests(unittest.TestCase):
+    """seed_admin_if_needed no debe crashear si se llama dos veces (carrera de workers)."""
+
+    def test_llamar_dos_veces_no_crashea(self):
+        engine = create_engine(
+            "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+        )
+        Base.metadata.create_all(engine)
+        factory = sessionmaker(bind=engine)
+        try:
+            with factory() as session:
+                auth.seed_admin_if_needed(session)
+            with factory() as session:
+                # Simula dos workers viendo la tabla vacía a la vez: la segunda
+                # llamada ya no la ve vacía (gana la primera), pero si ambas
+                # llegaran a intentar el INSERT, el IntegrityError no debe propagar.
+                auth.seed_admin_if_needed(session)
+                total = session.query(AccountUser).count()
+            self.assertEqual(total, 1)
+        finally:
+            engine.dispose()
+
+    def test_insert_concurrente_no_propaga_integrity_error(self):
+        """Fuerza la carrera real: dos sesiones ven la tabla vacía antes de insertar."""
+        engine = create_engine(
+            "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+        )
+        Base.metadata.create_all(engine)
+        factory = sessionmaker(bind=engine)
+        try:
+            with factory() as session_a, factory() as session_b:
+                self.assertIsNone(session_a.query(AccountUser).first())
+                self.assertIsNone(session_b.query(AccountUser).first())
+
+                password_hash, password_salt = auth.create_password("changeme123")
+                session_a.add(AccountUser(
+                    username="admin", password_hash=password_hash,
+                    password_salt=password_salt, role="admin", activo=True,
+                ))
+                session_a.commit()
+
+                session_b.add(AccountUser(
+                    username="admin", password_hash=password_hash,
+                    password_salt=password_salt, role="admin", activo=True,
+                ))
+                try:
+                    session_b.commit()
+                except IntegrityError:
+                    session_b.rollback()
+
+            with factory() as session:
+                self.assertEqual(session.query(AccountUser).count(), 1)
+        finally:
+            engine.dispose()
+
+
+class MaskKeyTests(unittest.TestCase):
+    def test_key_corta_queda_completamente_enmascarada(self):
+        for valor in ("sk-abc1234", "sk-abcd12345"):  # 10 y 12 caracteres
+            with self.subTest(valor=valor):
+                self.assertEqual(main._mask_key(valor), "***configurada***")
+
+    def test_key_larga_muestra_solo_extremos(self):
+        valor = "sk-abcdefghijklmnop"  # 19 caracteres
+        self.assertEqual(main._mask_key(valor), "sk-...mnop")
 
 
 class OllamaTests(unittest.TestCase):

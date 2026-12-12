@@ -2,6 +2,7 @@
 import io
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 import unittest
 
@@ -26,6 +27,17 @@ def _xlsx_bytes(filas):
     wb = openpyxl.Workbook()
     hoja = wb.active
     hoja.append(["student_id", "nombre", "materia", "tema", "puntaje", "tiempo_respuesta", "errores"])
+    for fila in filas:
+        hoja.append(fila)
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue()
+
+
+def _xlsx_bytes_con_fecha(filas):
+    wb = openpyxl.Workbook()
+    hoja = wb.active
+    hoja.append(["student_id", "nombre", "materia", "tema", "puntaje", "tiempo_respuesta", "errores", "fecha"])
     for fila in filas:
         hoja.append(fila)
     buffer = io.BytesIO()
@@ -154,6 +166,22 @@ class CargaExcelTests(unittest.TestCase):
                 AttemptHistory.student_id.in_(["A01", "A02", "A03"])
             ).count()
         self.assertEqual(total, 3)
+
+    def test_fila_con_fecha_usa_esa_fecha_no_ahora(self):
+        filas = [["A01", "Juan Pérez", "Matemáticas", "Ecuaciones", 85, 42.5, "", "2020-01-15"]]
+        wb_contenido = _xlsx_bytes_con_fecha(filas)
+        response = self._subir(
+            "resultados.xlsx", wb_contenido,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["exitosas"], 1)
+
+        with self.factory() as session:
+            intento = session.query(AttemptHistory).filter(
+                AttemptHistory.student_id == "A01"
+            ).first()
+        self.assertEqual(intento.fecha.date(), datetime(2020, 1, 15).date())
 
     def test_sin_sesion_devuelve_401(self):
         response = self._subir(

@@ -100,6 +100,22 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
             result = engine._generate_openai_compatible("prompt")
             self.assertIsNone(result)
 
+    def test_no_leakea_openai_api_key_hacia_proveedor_compatible(self):
+        """Con provider=openai_compatible y sin AI_API_KEY propia, NO debe reusar OPENAI_API_KEY
+        (ese fallback reenviaria la key de OpenAI a un base_url de terceros)."""
+        with patch.dict(os.environ, {
+            "AI_PROVIDER": "openai_compatible",
+            "AI_API_KEY": "",
+            "OPENAI_API_KEY": "sk-openai-key-real",
+            "AI_BASE_URL": "https://api.groq.com/openai/v1",
+        }):
+            engine = AIFeedbackEngine()
+            self.assertEqual(engine.ai_api_key, "")
+            self.assertEqual(engine.openai_api_key, "sk-openai-key-real")
+            # La llamada falla como "missing_api_key" y no llega a usar la key de OpenAI.
+            result = engine._generate_openai_compatible("prompt")
+            self.assertIsNone(result)
+
 
 class AdminLlmConfigEndpointTests(unittest.TestCase):
     @classmethod
