@@ -1,8 +1,11 @@
-from fastapi import FastAPI, Depends, Header, HTTPException, Query
+from fastapi import FastAPI, Depends, Header, HTTPException, Query, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 from typing import Optional
+import csv
+import hashlib
+import io
 import json
 
 import auth
@@ -764,6 +767,124 @@ def procesar_classcraft(
             "achievement_unlocked": feedback.insignias_desbloqueadas[0] if feedback.insignias_desbloqueadas else None,
             "custom_feedback": feedback.mensaje
         }
+    }
+
+
+def _valor_fila(fila: dict, columna: str):
+    """Busca el valor de una columna por nombre, case-insensitive."""
+    for key, value in fila.items():
+        if key and str(key).strip().lower() == columna:
+            return value
+    return None
+
+
+def _leer_filas_archivo(filename: str, contenido: bytes) -> list:
+    """Parsea un .xlsx o .csv y devuelve una lista de dicts (una por fila, header -> valor)."""
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+
+    if extension == "xlsx":
+        import openpyxl
+
+        hoja = openpyxl.load_workbook(io.BytesIO(contenido), data_only=True).active
+        filas_iter = hoja.iter_rows(values_only=True)
+        headers = [str(h).strip() if h is not None else "" for h in (next(filas_iter, None) or [])]
+        filas = []
+        for fila in filas_iter:
+            if fila is None or all(v is None for v in fila):
+                continue
+            filas.append({headers[i]: fila[i] for i in range(len(headers)) if i < len(fila)})
+        return filas
+
+    if extension == "csv":
+        texto = contenido.decode("utf-8-sig")
+        return [dict(fila) for fila in csv.DictReader(io.StringIO(texto))]
+
+    raise ValueError(f"Extensión de archivo no soportada: .{extension or '(sin extensión)'}")
+
+
+def _external_event_id_determinista(filename: str, numero_fila: int, student_id: str) -> str:
+    """
+    external_event_id estable derivado de (nombre de archivo, número de fila, student_id):
+    subir el mismo archivo dos veces genera los mismos IDs, y el dedupe ya existente en
+    procesar_intento (constraint único + chequeo de evento repetido) evita duplicar intentos.
+    """
+    base = f"carga-manual:{filename}:{numero_fila}:{student_id}"
+    return hashlib.sha256(base.encode("utf-8")).hexdigest()
+
+
+@app.post("/integraciones/carga-manual/upload", dependencies=[Depends(require_docente)])
+def carga_manual_upload(archivo: UploadFile = File(...), db: Session = Depends(get_db)):
+    """
+    Carga masiva de resultados de un quiz exportado manualmente (ej. Kahoot) a Excel/CSV.
+    Procesa fila por fila y es tolerante a fallos parciales: una fila inválida se reporta
+    como error pero no aborta el resto del archivo.
+    Columnas esperadas (case-insensitive): student_id, nombre (opcional), materia, tema,
+    puntaje, tiempo_respuesta (opcional), errores (opcional, separados por coma).
+    """
+    contenido = archivo.file.read()
+    try:
+        filas = _leer_filas_archivo(archivo.filename or "", contenido)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    errores_reporte = []
+    exitosas = 0
+
+    for indice, fila in enumerate(filas, start=1):
+        try:
+            student_id = _valor_fila(fila, "student_id")
+            materia = _valor_fila(fila, "materia")
+            tema = _valor_fila(fila, "tema")
+            puntaje = _valor_fila(fila, "puntaje")
+
+            if not student_id or not str(student_id).strip():
+                raise ValueError("student_id es obligatorio")
+            if not materia or not str(materia).strip():
+                raise ValueError("materia es obligatoria")
+            if not tema or not str(tema).strip():
+                raise ValueError("tema es obligatorio")
+            if puntaje is None or str(puntaje).strip() == "":
+                raise ValueError("puntaje es obligatorio")
+
+            student_id = str(student_id).strip()
+
+            nombre = _valor_fila(fila, "nombre")
+            tiempo_respuesta = _valor_fila(fila, "tiempo_respuesta")
+            errores_crudo = _valor_fila(fila, "errores")
+            errores_lista = None
+            if errores_crudo and str(errores_crudo).strip():
+                errores_lista = [e.strip() for e in str(errores_crudo).split(",") if e.strip()]
+
+            external_event_id = _valor_fila(fila, "external_event_id")
+            if not external_event_id or not str(external_event_id).strip():
+                external_event_id = _external_event_id_determinista(
+                    archivo.filename or "archivo", indice, student_id
+                )
+
+            intento = StudentAttemptRequest(
+                student_id=student_id,
+                nombre=str(nombre).strip() if nombre else None,
+                puntaje=float(puntaje),
+                tiempo_respuesta=float(tiempo_respuesta) if tiempo_respuesta not in (None, "") else None,
+                errores=errores_lista,
+                tema=str(tema).strip(),
+                materia=str(materia).strip(),
+                external_event_id=str(external_event_id).strip(),
+            )
+            # Reusa procesar_intento (y no _procesar_intento directo) para heredar el
+            # mismo dedupe por external_event_id que ya usa /estudiante/intento.
+            procesar_intento(intento, db)
+            exitosas += 1
+        except HTTPException as exc:
+            errores_reporte.append({"fila": indice, "motivo": str(exc.detail)})
+        except Exception as exc:
+            errores_reporte.append({"fila": indice, "motivo": str(exc)})
+
+    return {
+        "total_filas": len(filas),
+        "exitosas": exitosas,
+        "fallidas": len(errores_reporte),
+        "errores": errores_reporte,
     }
 
 
