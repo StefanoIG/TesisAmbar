@@ -62,7 +62,7 @@ def startup_event():
         auth.seed_admin_if_needed(db)
     finally:
         db.close()
-    print(f"✓ BD inicializada: {get_db_info()}")
+    print(f"[OK] BD inicializada: {get_db_info()}")
 
 
 # ============ RUTAS PÚBLICAS ============

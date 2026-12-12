@@ -60,7 +60,9 @@ def init_db():
 # Información de conexión
 def get_db_info():
     """Retorna información de conexión actual"""
+    password = os.getenv("DB_PASSWORD", "")
+    url = DATABASE_URL.replace(password, "***") if password else DATABASE_URL
     return {
         "tipo": DB_TYPE,
-        "url": DATABASE_URL.replace(os.getenv("DB_PASSWORD", ""), "***")
+        "url": url
     }
