@@ -5,6 +5,10 @@
     <title>Agente Educativo Inteligente</title>
 
     <style>
+        [hidden] {
+            display: none !important;
+        }
+
         * {
             margin: 0;
             padding: 0;
@@ -1205,8 +1209,11 @@ async function probarQuizizz() {
 async function actualizarEstadisticas(studentId) {
     try {
         let response = await fetch(`http://127.0.0.1:8000/estudiante/historial?student_id=${encodeURIComponent(studentId)}`);
+        if (!response.ok) {
+            return;
+        }
         let data = await response.json();
-        
+
         document.getElementById("totalPuntos").textContent = data.puntos_totales;
         document.getElementById("racha").textContent = data.racha_dias + " días";
         document.getElementById("nivel").textContent = data.nivel_actual;
