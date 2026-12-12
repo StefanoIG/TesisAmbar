@@ -12,10 +12,13 @@ class StudentAttemptRequest(BaseModel):
     student_id: str = Field(..., example="A01")
     nombre: Optional[str] = Field(None, example="Juan Pérez")
     puntaje: float = Field(..., ge=0, le=100, example=75)
-    tiempo_respuesta: Optional[float] = Field(None, example=3.5, description="Segundos")
+    tiempo_respuesta: Optional[float] = Field(None, ge=0, example=3.5, description="Segundos")
     errores: Optional[List[str]] = Field(None, example=["Ecuaciones lineales", "Comprensión lectora"])
     tema: Optional[str] = Field(None, example="Matemática")
     
+    materia: Optional[str] = Field(None, min_length=1)
+    external_event_id: Optional[str] = Field(None, min_length=1)
+
     class Config:
         json_schema_extra = {
             "example": {
@@ -54,7 +57,7 @@ class KahootWebhookRequest(BaseModel):
     tema: Optional[str] = Field(None, example="Ecuaciones")
     correct_answers: Optional[int] = Field(None, example=8)
     incorrect_answers: Optional[int] = Field(None, example=2)
-    time_spent: Optional[float] = Field(None, example=120)
+    time_spent: Optional[float] = Field(None, ge=0, example=120)
     errors: Optional[List[str]] = Field(None, example=["operaciones", "signos"])
 
 
@@ -66,7 +69,7 @@ class QuizizzWebhookRequest(BaseModel):
     materia: Optional[str] = Field(None, example="Ciencias Naturales")
     tema: Optional[str] = Field(None, example="Sistema digestivo")
     quiz_id: Optional[str] = Field(None, example="quiz_456")
-    time_spent: Optional[float] = Field(None, example=150)
+    time_spent: Optional[float] = Field(None, ge=0, example=150)
     errors: Optional[List[str]] = Field(None, example=["conceptos", "lectura"])
     answers: Optional[List[dict]] = Field(None, example=[{"question": "¿Qué es SQL?", "correct": True}])
 
@@ -78,6 +81,7 @@ class FeedbackResponse(BaseModel):
     mensaje: str
     recomendacion: str
     nivel: str  # "bajar", "mantener", "subir"
+    nivel_actual: Optional[str] = None
     puntos_obtenidos: int
     insignias_desbloqueadas: Optional[List[str]] = None
     

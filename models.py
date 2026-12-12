@@ -1,7 +1,7 @@
 """
 Modelos SQLAlchemy para la base de datos
 """
-from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, Text, Boolean
+from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, Text, Boolean, event, inspect, text
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
@@ -38,6 +38,9 @@ class AttemptHistory(Base):
     tiempo_respuesta = Column(Float, nullable=True)  # En segundos
     errores = Column(Text, nullable=True)  # JSON: ["SQL JOIN", "Indexación"]
     tema = Column(String, nullable=True)  # Tema/área evaluada
+    materia = Column(String, nullable=True)
+    external_event_id = Column(String, nullable=True, unique=True, index=True)
+    feedback_json = Column(Text, nullable=True)
     fecha = Column(DateTime, default=datetime.utcnow, index=True)
     
     # Relación
@@ -94,3 +97,20 @@ class AgentMessage(Base):
 
     def __repr__(self):
         return f"<AgentMessage {self.student_id} - {self.rol}>"
+
+
+@event.listens_for(Base.metadata, "before_create")
+def migrate_attempt_history(metadata, connection, **kwargs):
+    """Add optional attempt fields when create_all opens an existing database."""
+    inspector = inspect(connection)
+    if "attempt_history" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("attempt_history")}
+    for name, sql_type in (("materia", "VARCHAR"), ("external_event_id", "VARCHAR"), ("feedback_json", "TEXT")):
+        if name not in columns:
+            connection.execute(text(f"ALTER TABLE attempt_history ADD COLUMN {name} {sql_type}"))
+    if "materia" not in columns:
+        connection.execute(text("UPDATE attempt_history SET materia = tema WHERE tema IS NOT NULL"))
+    for index in AttemptHistory.__table__.indexes:
+        if index.name == "ix_attempt_history_external_event_id":
+            index.create(bind=connection, checkfirst=True)

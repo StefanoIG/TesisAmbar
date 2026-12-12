@@ -90,24 +90,63 @@ def inicio_estudiante(student_id: str = Query(...), nombre: str = Query(None), d
 
 @app.post("/estudiante/intento", response_model=FeedbackResponse)
 def procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_db)):
+    """Process once per optional external event, including concurrent retries."""
+    from sqlalchemy.exc import IntegrityError
+
+    def existing_feedback():
+        if request.external_event_id is None:
+            return None
+        existing = db.query(AttemptHistory).filter(
+            AttemptHistory.external_event_id == request.external_event_id
+        ).first()
+        if existing is None:
+            return None
+        materia = request.materia or request.tema or None
+        if (existing.student_id != request.student_id or existing.puntaje != request.puntaje
+                or existing.tiempo_respuesta != request.tiempo_respuesta
+                or existing.tema != request.tema or existing.materia != materia
+                or json.loads(existing.errores or "[]") != (request.errores or [])):
+            raise HTTPException(status_code=409, detail="Event ID already used with different attempt data")
+        if not existing.feedback_json:
+            raise HTTPException(status_code=409, detail="Event response is unavailable")
+        return FeedbackResponse.model_validate_json(existing.feedback_json)
+
+    try:
+        response = existing_feedback()
+        if response is not None:
+            return response
+        return _procesar_intento(request, db)
+    except IntegrityError:
+        db.rollback()
+        response = existing_feedback()
+        if response is not None:
+            return response
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_db)):
     """
     Procesa un intento del estudiante y retorna feedback inteligente
     """
-    
+
     # Obtener o crear estudiante
     estudiante = db.query(StudentProfile).filter(
         StudentProfile.student_id == request.student_id
     ).first()
-    
+
     if not estudiante:
         estudiante = StudentProfile(
             student_id=request.student_id,
             nombre=request.nombre
         )
         db.add(estudiante)
-        db.commit()
-        db.refresh(estudiante)
-    
+        db.flush()
+
+    materia = request.materia or request.tema or None
+
     # Guardar intento en historial
     errores_json = json.dumps(request.errores) if request.errores else None
     nuevo_intento = AttemptHistory(
@@ -116,34 +155,29 @@ def procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_d
         tiempo_respuesta=request.tiempo_respuesta,
         errores=errores_json,
         tema=request.tema,
+        materia=materia,
+        external_event_id=request.external_event_id,
         fecha=datetime.utcnow()
     )
     db.add(nuevo_intento)
-    
+    db.flush()
+
     # ============ ANÁLISIS INTELIGENTE ============
-    
+
     # 1. Analizar tendencia
-    analisis_tendencia = StudentAnalytics.analizar_tendencia(db, request.student_id)
+    analisis_tendencia = StudentAnalytics.analizar_tendencia(db, request.student_id, materia)
     tendencia = analisis_tendencia["tendencia"]
-    
+
     # 2. Detectar patrones de error
-    patrones = StudentAnalytics.detectar_patrones_error(db, request.student_id)
+    patrones = StudentAnalytics.detectar_patrones_error(db, request.student_id, materia)
     errores_frecuentes = patrones["errores_frecuentes"]
-    
-    # 3. Calcular puntos adaptativos
-    puntos_obtenidos = StudentAnalytics.calcular_puntos_adaptativos(
-        request.puntaje,
-        request.tiempo_respuesta,
-        tendencia,
-        estudiante
-    )
-    
-    # 4. Actualizar racha diaria
+
+    # 3. Actualizar racha diaria
     hoy = datetime.utcnow().date()
     racha = db.query(DailyStreak).filter(DailyStreak.student_id == request.student_id).first()
-    
+
     if not racha:
-        racha = DailyStreak(student_id=request.student_id, dias_consecutivos=1)
+        racha = DailyStreak(student_id=request.student_id, dias_consecutivos=1, mejor_racha=1, ultima_fecha=datetime.utcnow())
         db.add(racha)
     else:
         ultima_fecha = racha.ultima_fecha.date() if racha.ultima_fecha else None
@@ -153,21 +187,42 @@ def procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_d
         elif ultima_fecha == hoy - timedelta(days=1):
             # Continuidad de racha
             racha.dias_consecutivos += 1
-            racha.mejor_racha = max(racha.mejor_racha, racha.dias_consecutivos)
         else:
             # Racha rota
             racha.dias_consecutivos = 1
-        
+            racha.fecha_reset = datetime.utcnow()
+
         racha.ultima_fecha = datetime.utcnow()
-    
+
+    racha.mejor_racha = max(racha.mejor_racha or 0, racha.dias_consecutivos)
+    estudiante.racha_dias = racha.dias_consecutivos
+
+    # 4. Calcular puntos adaptativos
+    puntos_obtenidos = StudentAnalytics.calcular_puntos_adaptativos(
+        request.puntaje,
+        request.tiempo_respuesta,
+        tendencia,
+        estudiante
+    )
+
     # 5. Evaluar nivel
     nivel = StudentAnalytics.obtener_recomendacion_nivel(request.puntaje, tendencia)
-    
+
+    niveles = ["principiante", "intermedio", "avanzado"]
+    nivel_actual = estudiante.nivel_actual if estudiante.nivel_actual in niveles else "principiante"
+    indice_nivel = niveles.index(nivel_actual)
+    if nivel == "subir":
+        indice_nivel = min(indice_nivel + 1, len(niveles) - 1)
+    elif nivel == "bajar":
+        indice_nivel = max(indice_nivel - 1, 0)
+    estudiante.nivel_actual = niveles[indice_nivel]
+
     # 6. Verificar insignias desbloqueadas
     insignias_nuevas = StudentAnalytics.evaluar_desbloqueos(
-        db, request.student_id, request.puntaje, tendencia, puntos_obtenidos
+        db, request.student_id, request.puntaje, tendencia, puntos_obtenidos,
+        mejora_puntaje=analisis_tendencia["cambio"], materia=materia
     )
-    
+
     # 7. Crear insignias en BD
     for insignia_tipo in insignias_nuevas:
         descripciones = {
@@ -177,7 +232,7 @@ def procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_d
             "mejora_30pts": "¡Mejora de 30 puntos! Vas cada vez mejor",
             "consistencia": "¡Consistencia! 5 intentos sin bajar de puntaje"
         }
-        
+
         nueva_insignia = Achievement(
             student_id=request.student_id,
             tipo_insignia=insignia_tipo,
@@ -186,7 +241,7 @@ def procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_d
         )
         db.add(nueva_insignia)
         puntos_obtenidos += 15  # Bonus por insignia
-    
+
     # 8. Generar feedback base por reglas
     feedback_base = StudentAnalytics.generar_feedback_basico(
         request.puntaje,
@@ -205,25 +260,25 @@ def procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_d
         mensaje_base=feedback_base["mensaje"],
         recomendacion_base=feedback_base["recomendacion"],
     )
-    
+
     # 9. Actualizar estudiante
     estudiante.puntos_totales += puntos_obtenidos
     estudiante.racha_dias = racha.dias_consecutivos if racha else 0
-    estudiante.nivel_actual = nivel
     estudiante.ultima_interaccion = datetime.utcnow()
-    
-    # Commit de todo
-    db.commit()
-    
+
     # ============ RESPUESTA ============
-    
-    return FeedbackResponse(
+
+    respuesta = FeedbackResponse(
         mensaje=feedback_datos["mensaje"],
         recomendacion=feedback_datos["recomendacion"],
         nivel=nivel,
+        nivel_actual=estudiante.nivel_actual,
         puntos_obtenidos=puntos_obtenidos,
         insignias_desbloqueadas=insignias_nuevas if insignias_nuevas else None
     )
+    nuevo_intento.feedback_json = respuesta.model_dump_json()
+    db.commit()
+    return respuesta
 
 
 @app.get("/sistema/ia")
@@ -668,12 +723,12 @@ def documentacion_integraciones():
     }
 
 
-@app.get("/integraciones/test-kahoot")
+@app.post("/integraciones/test-kahoot")
 def test_kahoot_simulado(db: Session = Depends(get_db)):
     """
     Test rápido simulando una integración con Kahoot (usa la misma lógica
     que el webhook, en lote, para 3 estudiantes de ejemplo).
-    Prueba: GET /integraciones/test-kahoot
+    Prueba: POST /integraciones/test-kahoot
     """
     # Simular 3 estudiantes haciendo un quiz en Kahoot
     test_data = [

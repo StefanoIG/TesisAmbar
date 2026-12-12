@@ -12,14 +12,15 @@ class StudentAnalytics:
     """Análisis inteligente del desempeño"""
     
     @staticmethod
-    def analizar_tendencia(db: Session, student_id: str) -> Dict:
+    def analizar_tendencia(db: Session, student_id: str, materia: Optional[str] = None) -> Dict:
         """
         Analiza tendencia comparando últimos 3 intentos
         Retorna: {"tendencia": "mejorando"|"estable"|"bajando", "cambio": -5, "comparacion": "..."}
         """
         ultimos_intentos = db.query(AttemptHistory)\
             .filter(AttemptHistory.student_id == student_id)\
-            .order_by(AttemptHistory.fecha.desc())\
+            .filter(True if materia is None else AttemptHistory.materia == materia)\
+            .order_by(AttemptHistory.fecha.desc(), AttemptHistory.id.desc())\
             .limit(3).all()
         
         if len(ultimos_intentos) < 2:
@@ -48,20 +49,21 @@ class StudentAnalytics:
         
         return {
             "tendencia": tendencia,
-            "cambio": int(cambio_reciente),
+            "cambio": cambio_reciente,
             "comparacion": comparacion,
             "puntajes_ultimos": puntajes
         }
     
     @staticmethod
-    def detectar_patrones_error(db: Session, student_id: str) -> Dict:
+    def detectar_patrones_error(db: Session, student_id: str, materia: Optional[str] = None) -> Dict:
         """
         Detecta qué tipos de errores comete más frecuentemente
         Retorna: {"errores_frecuentes": ["SQL JOIN", "Indexación"], "top_error": "SQL JOIN"}
         """
         ultimos_intentos = db.query(AttemptHistory)\
             .filter(AttemptHistory.student_id == student_id)\
-            .order_by(AttemptHistory.fecha.desc())\
+            .filter(True if materia is None else AttemptHistory.materia == materia)\
+            .order_by(AttemptHistory.fecha.desc(), AttemptHistory.id.desc())\
             .limit(5).all()
         
         contador_errores = {}
@@ -106,7 +108,7 @@ class StudentAnalytics:
             bonus -= 10
         
         # Bonus por rapidez (si tiempo_respuesta < 3 min)
-        if tiempo_respuesta and tiempo_respuesta < 180:
+        if tiempo_respuesta is not None and 0 <= tiempo_respuesta < 180:
             bonus += 10
         
         # Bonus por racha
@@ -125,7 +127,9 @@ class StudentAnalytics:
         student_id: str,
         puntaje: float,
         tendencia: str,
-        puntos_totales: int
+        puntos_totales: int,
+        mejora_puntaje: float = 0,
+        materia: Optional[str] = None
     ) -> List[str]:
         """
         Verifica qué insignias se pueden desbloquear
@@ -149,21 +153,22 @@ class StudentAnalytics:
             insignias_nuevas.append("puntuacion_perfecta")
         
         # Insignia: Racha de 3 días
-        if estudiante.racha_dias == 3 and "racha_3_dias" not in tipos_existentes:
+        if estudiante.racha_dias >= 3 and "racha_3_dias" not in tipos_existentes:
             insignias_nuevas.append("racha_3_dias")
         
         # Insignia: Racha de 7 días
-        if estudiante.racha_dias == 7 and "racha_7_dias" not in tipos_existentes:
+        if estudiante.racha_dias >= 7 and "racha_7_dias" not in tipos_existentes:
             insignias_nuevas.append("racha_7_dias")
         
         # Insignia: Mejora de 30 puntos
-        if tendencia == "mejorando" and abs(puntos_totales) >= 30 and "mejora_30pts" not in tipos_existentes:
+        if mejora_puntaje >= 30 and "mejora_30pts" not in tipos_existentes:
             insignias_nuevas.append("mejora_30pts")
         
         # Insignia: Consistencia (5 intentos sin bajar)
         ultimos_intentos = db.query(AttemptHistory)\
             .filter(AttemptHistory.student_id == student_id)\
-            .order_by(AttemptHistory.fecha.desc())\
+            .filter(True if materia is None else AttemptHistory.materia == materia)\
+            .order_by(AttemptHistory.fecha.desc(), AttemptHistory.id.desc())\
             .limit(5).all()
         
         if len(ultimos_intentos) == 5:
@@ -187,10 +192,11 @@ class StudentAnalytics:
             return "mantener"
     
     @staticmethod
-    def calcular_promedio_desempen(db: Session, student_id: str) -> float:
+    def calcular_promedio_desempen(db: Session, student_id: str, materia: Optional[str] = None) -> float:
         """Calcula promedio histórico de puntajes"""
         intentos = db.query(AttemptHistory)\
             .filter(AttemptHistory.student_id == student_id)\
+            .filter(True if materia is None else AttemptHistory.materia == materia)\
             .all()
         
         if not intentos:
