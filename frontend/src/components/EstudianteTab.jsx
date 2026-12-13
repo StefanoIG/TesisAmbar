@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Trophy, Lightbulb, BarChart3, Send, Eraser } from 'lucide-react'
+import { Trophy, Lightbulb, BarChart3, Send, Eraser, Flame, Star, Target } from 'lucide-react'
 import { API_BASE } from '../api.js'
+import StatTile from './StatTile.jsx'
 
 const MATERIAS = [
   'Matemáticas',
@@ -123,7 +124,7 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 flex flex-col gap-4">
+    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col gap-4 max-w-3xl">
       <h3 className="text-lg font-semibold text-slate-800">Registra tu intento</h3>
 
       <form onSubmit={enviar} className="flex flex-col gap-4">
@@ -268,15 +269,17 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
         </div>
       )}
 
-      <div className="bg-slate-50 rounded-xl p-4 mt-2">
+      <div className="mt-2">
         <h4 className="font-semibold text-slate-800 mb-3 flex items-center gap-2">
           <BarChart3 size={18} className="text-brand-700" />
           Tu progreso
         </h4>
-        <Stat label="Puntos totales" value={progreso.puntos} />
-        <Stat label="Racha" value={`${progreso.racha} días`} />
-        <Stat label="Nivel" value={progreso.nivel} />
-        <Stat label="Promedio" value={progreso.promedio} last />
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <StatTile label="Puntos totales" value={progreso.puntos} icon={Star} />
+          <StatTile label="Racha" value={`${progreso.racha} días`} icon={Flame} />
+          <StatTile label="Nivel" value={progreso.nivel} icon={Target} />
+          <StatTile label="Promedio" value={progreso.promedio} icon={BarChart3} />
+        </div>
       </div>
     </div>
   )
@@ -287,15 +290,6 @@ function Field({ label, children }) {
     <div className="flex flex-col gap-1.5">
       <label className="text-sm font-semibold text-slate-700">{label}</label>
       {children}
-    </div>
-  )
-}
-
-function Stat({ label, value, last }) {
-  return (
-    <div className={`flex justify-between py-2 ${last ? '' : 'border-b border-slate-200'}`}>
-      <span className="font-semibold text-slate-500 text-sm">{label}:</span>
-      <span className="font-bold text-brand-700 text-sm">{value}</span>
     </div>
   )
 }

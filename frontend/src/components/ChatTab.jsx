@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Bot, Send, Eraser, X } from 'lucide-react'
 import { API_BASE } from '../api.js'
+import Spinner from './Spinner.jsx'
 
 const SUGERENCIAS = [
   'No entiendo las ecuaciones',
@@ -77,7 +78,7 @@ export default function ChatTab({ studentId, setStudentId, nombre, setNombre }) 
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-slate-200 flex flex-col overflow-hidden h-[600px]">
+    <div className="bg-white rounded-xl shadow-sm border border-slate-200 flex flex-col overflow-hidden h-[600px] max-w-3xl">
       <div className="bg-brand-700 text-white px-5 py-4 flex items-center justify-center gap-2 font-semibold">
         <Bot size={20} />
         Agente Educativo Inteligente
@@ -118,7 +119,7 @@ export default function ChatTab({ studentId, setStudentId, nombre, setNombre }) 
         ))}
         {cargando && (
           <div className="self-center py-2">
-            <div className="w-7 h-7 border-[3px] border-slate-200 border-t-brand-500 rounded-full animate-spin" />
+            <Spinner size="md" />
           </div>
         )}
       </div>
@@ -134,7 +135,7 @@ export default function ChatTab({ studentId, setStudentId, nombre, setNombre }) 
         <div className="flex gap-2.5">
           <button
             type="submit"
-            className="flex-1 flex items-center justify-center gap-1.5 bg-green-600 hover:bg-green-700 text-white rounded-lg py-2.5 text-sm font-semibold transition-colors"
+            className="flex-1 flex items-center justify-center gap-1.5 bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold transition-colors"
           >
             <Send size={15} />
             Enviar pregunta

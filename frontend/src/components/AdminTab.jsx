@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Settings, Check, X } from 'lucide-react'
 import { API_BASE, fetchConSesion } from '../api.js'
+import Spinner from './Spinner.jsx'
 
 export default function AdminTab({ sesion, onSesionExpirada }) {
   const [docentes, setDocentes] = useState(null)
@@ -148,7 +149,7 @@ export default function AdminTab({ sesion, onSesionExpirada }) {
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 flex flex-col gap-6">
+    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col gap-6">
       <div className="flex items-center gap-2">
         <Settings className="text-brand-700" size={20} />
         <h3 className="text-lg font-semibold text-slate-800">Panel admin</h3>
@@ -199,29 +200,29 @@ export default function AdminTab({ sesion, onSesionExpirada }) {
       <section>
         <h4 className="font-semibold text-slate-800 mb-3">Cuentas existentes</h4>
         {docentesError && <p className="text-sm text-red-600">{docentesError}</p>}
-        {!docentes && !docentesError && <p className="text-sm text-slate-500">Cargando...</p>}
+        {!docentes && !docentesError && <Spinner label="Cargando..." />}
         {docentes && docentes.length === 0 && <p className="text-sm text-slate-500">No hay cuentas creadas todavía.</p>}
         {docentes && docentes.length > 0 && (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm border-collapse">
+            <table className="w-full text-sm">
               <thead>
-                <tr className="bg-slate-100">
-                  <th className="border border-slate-200 px-2.5 py-2 text-left">Usuario</th>
-                  <th className="border border-slate-200 px-2.5 py-2 text-left">Rol</th>
-                  <th className="border border-slate-200 px-2.5 py-2 text-left">Estado</th>
-                  <th className="border border-slate-200 px-2.5 py-2"></th>
+                <tr className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wide border-b border-slate-200">
+                  <th className="px-3 py-2.5">Usuario</th>
+                  <th className="px-3 py-2.5">Rol</th>
+                  <th className="px-3 py-2.5">Estado</th>
+                  <th className="px-3 py-2.5"></th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-slate-100">
                 {docentes.map((d) => (
-                  <tr key={d.id}>
-                    <td className="border border-slate-200 px-2.5 py-2">{d.username}</td>
-                    <td className="border border-slate-200 px-2.5 py-2">{d.role}</td>
-                    <td className="border border-slate-200 px-2.5 py-2 flex items-center gap-1.5">
+                  <tr key={d.id} className="hover:bg-slate-50 transition-colors">
+                    <td className="px-3 py-2.5">{d.username}</td>
+                    <td className="px-3 py-2.5">{d.role}</td>
+                    <td className="px-3 py-2.5 flex items-center gap-1.5">
                       {d.activo ? <Check size={14} className="text-green-600" /> : <X size={14} className="text-red-500" />}
                       {d.activo ? 'Activo' : 'Inactivo'}
                     </td>
-                    <td className="border border-slate-200 px-2.5 py-2">
+                    <td className="px-3 py-2.5">
                       <button
                         onClick={() => toggleActivo(d.id, !d.activo)}
                         className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg px-3 py-1.5 text-xs font-medium"

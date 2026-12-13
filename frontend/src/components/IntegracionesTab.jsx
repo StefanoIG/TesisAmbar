@@ -14,7 +14,7 @@ export default function IntegracionesTab({ studentId, nombre, sesion, onSesionEx
   const [token, setToken] = useState('')
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 flex flex-col gap-5">
+    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col gap-5">
       <div>
         <h3 className="text-lg font-semibold text-slate-800">Simulación de integración (demo)</h3>
         <p className="text-sm text-slate-500 mt-1">
@@ -111,7 +111,7 @@ function KahootCard({ studentId, nombre, token }) {
         <input type="number" min="0" value={incorrectas} onChange={(e) => setIncorrectas(e.target.value)} placeholder="Incorrectas" className="border border-brand-200 rounded-lg px-2.5 py-2 text-sm" />
         <textarea value={errores} onChange={(e) => setErrores(e.target.value)} placeholder="Errores (coma separada)" className="col-span-2 border border-brand-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
       </div>
-      <button onClick={probarKahoot} className="bg-pink-700 hover:bg-pink-800 text-white rounded-lg py-2.5 text-sm font-semibold transition-colors">
+      <button onClick={probarKahoot} className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold transition-colors">
         Enviar a Kahoot (simulado)
       </button>
       <div className="bg-white border border-dashed border-brand-200 rounded-lg p-2.5 text-sm text-slate-600 min-h-14 whitespace-pre-wrap">{resultado}</div>
@@ -186,7 +186,7 @@ function QuizizzCard({ studentId, nombre, token }) {
         <input type="text" value={tema} onChange={(e) => setTema(e.target.value)} placeholder="Tema" className="border border-brand-200 rounded-lg px-2.5 py-2 text-sm" />
         <textarea value={errores} onChange={(e) => setErrores(e.target.value)} placeholder="Errores (coma separada)" className="col-span-2 border border-brand-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
       </div>
-      <button onClick={probarQuizizz} className="bg-violet-700 hover:bg-violet-800 text-white rounded-lg py-2.5 text-sm font-semibold transition-colors">
+      <button onClick={probarQuizizz} className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold transition-colors">
         Enviar a Quizizz (simulado)
       </button>
       <div className="bg-white border border-dashed border-brand-200 rounded-lg p-2.5 text-sm text-slate-600 min-h-14 whitespace-pre-wrap">{resultado}</div>

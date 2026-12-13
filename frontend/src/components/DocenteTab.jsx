@@ -1,6 +1,8 @@
 import { useState } from 'react'
-import { GraduationCap } from 'lucide-react'
+import { GraduationCap, Users, TrendingUp, AlertTriangle } from 'lucide-react'
 import { API_BASE, fetchConSesion } from '../api.js'
+import Spinner from './Spinner.jsx'
+import StatTile from './StatTile.jsx'
 
 export default function DocenteTab({ sesion, onSesionExpirada }) {
   const [ids, setIds] = useState('')
@@ -49,7 +51,7 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 flex flex-col gap-4">
+    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col gap-4">
       <div className="flex items-center gap-2">
         <GraduationCap className="text-brand-700" size={20} />
         <h3 className="text-lg font-semibold text-slate-800">Panel docente</h3>
@@ -78,24 +80,24 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
         </button>
       </div>
 
-      {cargando && <p className="text-sm text-slate-500">Cargando...</p>}
+      {cargando && <Spinner label="Cargando..." />}
       {error && <p className="text-sm text-red-600">{error}</p>}
 
       {resumen && (
-        <div>
-          <p className="text-sm mb-2">
-            <strong>{resumen.total_estudiantes}</strong> estudiantes — Promedio del curso:{' '}
-            <strong>{resumen.promedio_curso}</strong>
-          </p>
+        <div className="flex flex-col gap-4">
+          <div className="grid grid-cols-2 gap-3 max-w-md">
+            <StatTile label="Estudiantes" value={resumen.total_estudiantes} icon={Users} />
+            <StatTile label="Promedio del curso" value={resumen.promedio_curso} icon={TrendingUp} />
+          </div>
           <TablaEstudiantes estudiantes={resumen.estudiantes} />
         </div>
       )}
 
       {alertas && (
-        <div>
-          <p className="text-sm mb-2">
-            <strong>{alertas.total_alertas}</strong> estudiante(s) necesitan atención
-          </p>
+        <div className="flex flex-col gap-4">
+          <div className="max-w-md">
+            <StatTile label="Necesitan atención" value={alertas.total_alertas} icon={AlertTriangle} />
+          </div>
           <TablaEstudiantes estudiantes={alertas.estudiantes_en_riesgo} conMotivos />
         </div>
       )}
@@ -110,29 +112,29 @@ function TablaEstudiantes({ estudiantes, conMotivos = false }) {
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-sm border-collapse">
+      <table className="w-full text-sm">
         <thead>
-          <tr className="bg-slate-100">
-            <th className="border border-slate-200 px-2.5 py-2 text-left">ID</th>
-            <th className="border border-slate-200 px-2.5 py-2 text-left">Nombre</th>
-            <th className="border border-slate-200 px-2.5 py-2 text-left">Nivel</th>
-            <th className="border border-slate-200 px-2.5 py-2 text-left">Promedio</th>
-            <th className="border border-slate-200 px-2.5 py-2 text-left">Tendencia</th>
-            <th className="border border-slate-200 px-2.5 py-2 text-left">Racha</th>
-            {conMotivos && <th className="border border-slate-200 px-2.5 py-2 text-left">Motivo de alerta</th>}
+          <tr className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wide border-b border-slate-200">
+            <th className="px-3 py-2.5">ID</th>
+            <th className="px-3 py-2.5">Nombre</th>
+            <th className="px-3 py-2.5">Nivel</th>
+            <th className="px-3 py-2.5">Promedio</th>
+            <th className="px-3 py-2.5">Tendencia</th>
+            <th className="px-3 py-2.5">Racha</th>
+            {conMotivos && <th className="px-3 py-2.5">Motivo de alerta</th>}
           </tr>
         </thead>
-        <tbody>
+        <tbody className="divide-y divide-slate-100">
           {estudiantes.map((estudiante) => (
-            <tr key={estudiante.student_id} className={conMotivos ? 'bg-red-50' : ''}>
-              <td className="border border-slate-200 px-2.5 py-2">{estudiante.student_id}</td>
-              <td className="border border-slate-200 px-2.5 py-2">{estudiante.nombre || '--'}</td>
-              <td className="border border-slate-200 px-2.5 py-2">{estudiante.nivel_actual}</td>
-              <td className="border border-slate-200 px-2.5 py-2">{estudiante.promedio}</td>
-              <td className="border border-slate-200 px-2.5 py-2">{estudiante.tendencia}</td>
-              <td className="border border-slate-200 px-2.5 py-2">{estudiante.racha_dias}</td>
+            <tr key={estudiante.student_id} className={`hover:bg-slate-50 transition-colors ${conMotivos ? 'bg-red-50/60' : ''}`}>
+              <td className="px-3 py-2.5">{estudiante.student_id}</td>
+              <td className="px-3 py-2.5">{estudiante.nombre || '--'}</td>
+              <td className="px-3 py-2.5">{estudiante.nivel_actual}</td>
+              <td className="px-3 py-2.5">{estudiante.promedio}</td>
+              <td className="px-3 py-2.5">{estudiante.tendencia}</td>
+              <td className="px-3 py-2.5">{estudiante.racha_dias}</td>
               {conMotivos && (
-                <td className="border border-slate-200 px-2.5 py-2">
+                <td className="px-3 py-2.5">
                   {(estudiante.motivos || []).map((motivo, index) => (
                     <div key={index}>{motivo}</div>
                   ))}

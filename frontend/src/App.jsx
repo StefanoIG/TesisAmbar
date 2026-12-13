@@ -2,13 +2,21 @@ import { useEffect, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { API_BASE, cargarSesionGuardada, guardarSesion, limpiarSesionGuardada } from './api.js'
 import Login from './components/Login.jsx'
-import Header from './components/Header.jsx'
-import TabNav from './components/TabNav.jsx'
+import Sidebar from './components/Sidebar.jsx'
 import ChatTab from './components/ChatTab.jsx'
 import EstudianteTab from './components/EstudianteTab.jsx'
 import IntegracionesTab from './components/IntegracionesTab.jsx'
 import DocenteTab from './components/DocenteTab.jsx'
 import AdminTab from './components/AdminTab.jsx'
+
+const TAB_TITLES = {
+  chat: 'Chat',
+  estudiante: 'Estudiante',
+  integraciones: 'Integraciones',
+  docente: 'Panel docente',
+  admin: 'Panel admin',
+  login: 'Iniciar sesión',
+}
 
 export default function App() {
   const [sesion, setSesion] = useState(null)
@@ -24,6 +32,7 @@ export default function App() {
   function onLogin(data) {
     guardarSesion(data)
     setSesion({ token: data.token, role: data.role, username: data.username })
+    setActiveTab('chat')
   }
 
   async function onLogout() {
@@ -55,6 +64,9 @@ export default function App() {
     if (sesion && sesion.role !== 'admin' && activeTab === 'admin') {
       setActiveTab('chat')
     }
+    if (sesion && activeTab === 'login') {
+      setActiveTab('chat')
+    }
   }, [sesion, activeTab])
 
   useEffect(() => {
@@ -64,46 +76,50 @@ export default function App() {
   }, [toast])
 
   return (
-    <div className="min-h-screen flex flex-col items-center gap-4 p-5">
+    <div className="min-h-screen flex flex-col md:flex-row bg-slate-50">
       {toast && (
-        <div className="fixed top-4 right-4 z-50 bg-amber-50 border border-amber-300 text-amber-800 rounded-xl shadow-md px-4 py-3 flex items-center gap-2 text-sm max-w-sm">
+        <div className="fixed top-4 right-4 z-50 bg-amber-50 border border-amber-300 text-amber-800 rounded-lg shadow-md px-4 py-3 flex items-center gap-2 text-sm max-w-sm">
           <AlertTriangle size={18} className="shrink-0" />
           <span>{toast}</span>
         </div>
       )}
 
-      {!sesion && <Login onLogin={onLogin} />}
-      {sesion && <Header sesion={sesion} onLogout={onLogout} />}
+      <Sidebar activeTab={activeTab} onChange={setActiveTab} role={sesion?.role} sesion={sesion} onLogout={onLogout} />
 
-      <TabNav activeTab={activeTab} onChange={setActiveTab} role={sesion?.role} />
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="bg-white border-b border-slate-200 px-5 md:px-8 py-4">
+          <h1 className="text-xl font-semibold text-slate-800">{TAB_TITLES[activeTab] || ''}</h1>
+        </header>
 
-      <main className="max-w-5xl w-full">
-        {activeTab === 'chat' && (
-          <ChatTab studentId={studentId} setStudentId={setStudentId} nombre={nombre} setNombre={setNombre} />
-        )}
-        {activeTab === 'estudiante' && (
-          <EstudianteTab
-            studentId={studentId}
-            setStudentId={setStudentId}
-            nombre={nombre}
-            setNombre={setNombre}
-          />
-        )}
-        {activeTab === 'integraciones' && (
-          <IntegracionesTab
-            studentId={studentId}
-            nombre={nombre}
-            sesion={sesion}
-            onSesionExpirada={onSesionExpirada}
-          />
-        )}
-        {activeTab === 'docente' && sesion && (sesion.role === 'docente' || sesion.role === 'admin') && (
-          <DocenteTab sesion={sesion} onSesionExpirada={onSesionExpirada} />
-        )}
-        {activeTab === 'admin' && sesion && sesion.role === 'admin' && (
-          <AdminTab sesion={sesion} onSesionExpirada={onSesionExpirada} />
-        )}
-      </main>
+        <main className="flex-1 p-5 md:p-8">
+          {activeTab === 'login' && !sesion && <Login onLogin={onLogin} />}
+          {activeTab === 'chat' && (
+            <ChatTab studentId={studentId} setStudentId={setStudentId} nombre={nombre} setNombre={setNombre} />
+          )}
+          {activeTab === 'estudiante' && (
+            <EstudianteTab
+              studentId={studentId}
+              setStudentId={setStudentId}
+              nombre={nombre}
+              setNombre={setNombre}
+            />
+          )}
+          {activeTab === 'integraciones' && (
+            <IntegracionesTab
+              studentId={studentId}
+              nombre={nombre}
+              sesion={sesion}
+              onSesionExpirada={onSesionExpirada}
+            />
+          )}
+          {activeTab === 'docente' && sesion && (sesion.role === 'docente' || sesion.role === 'admin') && (
+            <DocenteTab sesion={sesion} onSesionExpirada={onSesionExpirada} />
+          )}
+          {activeTab === 'admin' && sesion && sesion.role === 'admin' && (
+            <AdminTab sesion={sesion} onSesionExpirada={onSesionExpirada} />
+          )}
+        </main>
+      </div>
     </div>
   )
 }
