@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Gamepad2, Puzzle, Upload, Download } from 'lucide-react'
+import { Gamepad2, Puzzle, Upload, Download, CheckCircle2, XCircle, Lightbulb } from 'lucide-react'
 import { API_BASE, fetchConSesion } from '../api.js'
 
 function parseErrorsFromText(texto) {
@@ -16,19 +16,11 @@ export default function IntegracionesTab({ studentId, nombre, sesion, onSesionEx
   return (
     <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col gap-5">
       <div>
-        <h3 className="text-lg font-semibold text-slate-800">Simulación de integración (demo)</h3>
+        <h3 className="text-lg font-semibold text-slate-800">Integraciones</h3>
         <p className="text-sm text-slate-500 mt-1">
-          Estos datos se ingresan aquí a mano e imitan lo que la plataforma real enviaría. No hay conexión
-          real a los servidores de Kahoot/Quizizz.
+          Kahoot y Quizizz envían los resultados de cada quiz a su propio webhook. Pegá el token de
+          integración de la plataforma y probá la conexión enviando un resultado.
         </p>
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        {['Webhook JSON', 'Materia escolar', 'Retroalimentación'].map((badge) => (
-          <span key={badge} className="bg-brand-50 text-brand-700 border border-brand-200 rounded-full px-3 py-1.5 text-xs">
-            {badge}
-          </span>
-        ))}
       </div>
 
       <div className="flex flex-col gap-1.5">
@@ -38,7 +30,7 @@ export default function IntegracionesTab({ studentId, nombre, sesion, onSesionEx
           autoComplete="off"
           value={token}
           onChange={(event) => setToken(event.target.value)}
-          placeholder="Token de servicio para estas pruebas"
+          placeholder="Token de la plataforma"
           className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500 max-w-md"
         />
       </div>
@@ -53,14 +45,54 @@ export default function IntegracionesTab({ studentId, nombre, sesion, onSesionEx
   )
 }
 
+function ResultadoIntegracion({ estado, resultado }) {
+  if (estado === 'idle') {
+    return <p className="text-sm text-slate-400 min-h-14 flex items-center">Sin resultados todavía.</p>
+  }
+
+  if (estado === 'cargando') {
+    return (
+      <div className="min-h-14 flex items-center gap-2 text-sm text-slate-500">
+        <div className="w-4 h-4 border-2 border-slate-200 border-t-brand-500 rounded-full animate-spin" />
+        Enviando...
+      </div>
+    )
+  }
+
+  if (estado === 'error') {
+    return (
+      <div className="min-h-14 flex items-start gap-2 bg-red-50 border-l-4 border-red-500 rounded-lg p-3 text-sm text-slate-800">
+        <XCircle size={16} className="text-red-500 shrink-0 mt-0.5" />
+        {resultado}
+      </div>
+    )
+  }
+
+  return (
+    <div className="min-h-14 flex flex-col gap-2 bg-green-50 border-l-4 border-green-500 rounded-lg p-3 text-sm text-slate-800">
+      <div className="flex items-start gap-2">
+        <CheckCircle2 size={16} className="text-green-600 shrink-0 mt-0.5" />
+        <span>{resultado.mensaje}</span>
+      </div>
+      <div className="flex items-start gap-2 text-slate-600">
+        <Lightbulb size={14} className="text-amber-500 shrink-0 mt-0.5" />
+        <span>{resultado.recomendacion}</span>
+      </div>
+      <p className="text-xs text-slate-500">
+        {resultado.materia || 'N/A'} {resultado.tema ? `· ${resultado.tema}` : ''}
+      </p>
+    </div>
+  )
+}
+
 function KahootCard({ studentId, nombre, token }) {
   const [score, setScore] = useState('80')
   const [tiempo, setTiempo] = useState('95')
   const [correctas, setCorrectas] = useState('8')
   const [incorrectas, setIncorrectas] = useState('2')
   const [errores, setErrores] = useState('signos, operaciones')
-  const [resultado, setResultado] = useState('Listo para probar.')
-  const [json, setJson] = useState('--')
+  const [estado, setEstado] = useState('idle')
+  const [resultado, setResultado] = useState(null)
 
   async function probarKahoot() {
     const id = studentId.trim() || 'A01'
@@ -76,7 +108,7 @@ function KahootCard({ studentId, nombre, token }) {
       errors: parseErrorsFromText(errores),
     }
 
-    setResultado('Enviando a Kahoot...')
+    setEstado('cargando')
 
     try {
       const response = await fetch(`${API_BASE}/integraciones/kahoot/webhook`, {
@@ -84,41 +116,33 @@ function KahootCard({ studentId, nombre, token }) {
         headers: { 'Content-Type': 'application/json', 'X-Role-Token': token },
         body: JSON.stringify(cuerpoEnviado),
       })
-      if (!response.ok) throw new Error(`Error: ${response.status}`)
+      if (!response.ok) throw new Error(response.status === 401 ? 'Token de integración inválido.' : `Error: ${response.status}`)
       const data = await response.json()
-      setResultado(`${data.mensaje}\n${data.recomendacion}\nMateria: ${data.materia || 'N/A'} | Tema: ${data.tema || 'N/A'}`)
-      setJson(
-        'ENVIADO A /integraciones/kahoot/webhook:\n' +
-          JSON.stringify(cuerpoEnviado, null, 2) +
-          '\n\nRECIBIDO:\n' +
-          JSON.stringify(data, null, 2)
-      )
+      setResultado(data)
+      setEstado('ok')
     } catch (error) {
-      setResultado(`Error: ${error.message}`)
+      setResultado(error.message)
+      setEstado('error')
     }
   }
 
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col gap-2.5">
       <h5 className="flex items-center gap-2 font-semibold text-slate-800">
-        <Gamepad2 size={17} className="text-pink-600" />
+        <Gamepad2 size={17} className="text-brand-600" />
         Kahoot
       </h5>
       <div className="grid grid-cols-2 gap-2">
-        <input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} placeholder="Score" className="border border-brand-200 rounded-lg px-2.5 py-2 text-sm" />
-        <input type="number" min="0" value={tiempo} onChange={(e) => setTiempo(e.target.value)} placeholder="Tiempo (seg)" className="border border-brand-200 rounded-lg px-2.5 py-2 text-sm" />
-        <input type="number" min="0" value={correctas} onChange={(e) => setCorrectas(e.target.value)} placeholder="Correctas" className="border border-brand-200 rounded-lg px-2.5 py-2 text-sm" />
-        <input type="number" min="0" value={incorrectas} onChange={(e) => setIncorrectas(e.target.value)} placeholder="Incorrectas" className="border border-brand-200 rounded-lg px-2.5 py-2 text-sm" />
-        <textarea value={errores} onChange={(e) => setErrores(e.target.value)} placeholder="Errores (coma separada)" className="col-span-2 border border-brand-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
+        <input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} placeholder="Score" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
+        <input type="number" min="0" value={tiempo} onChange={(e) => setTiempo(e.target.value)} placeholder="Tiempo (seg)" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
+        <input type="number" min="0" value={correctas} onChange={(e) => setCorrectas(e.target.value)} placeholder="Correctas" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
+        <input type="number" min="0" value={incorrectas} onChange={(e) => setIncorrectas(e.target.value)} placeholder="Incorrectas" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
+        <textarea value={errores} onChange={(e) => setErrores(e.target.value)} placeholder="Errores (coma separada)" className="col-span-2 border border-slate-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
       </div>
       <button onClick={probarKahoot} className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold transition-colors">
-        Enviar a Kahoot (simulado)
+        Probar conexión con Kahoot
       </button>
-      <div className="bg-white border border-dashed border-brand-200 rounded-lg p-2.5 text-sm text-slate-600 min-h-14 whitespace-pre-wrap">{resultado}</div>
-      <details>
-        <summary className="cursor-pointer text-xs text-brand-700">Ver JSON enviado / recibido</summary>
-        <pre className="text-xs bg-slate-100 p-2 rounded-md overflow-x-auto whitespace-pre-wrap mt-1.5">{json}</pre>
-      </details>
+      <ResultadoIntegracion estado={estado} resultado={resultado} />
     </div>
   )
 }
@@ -129,8 +153,8 @@ function QuizizzCard({ studentId, nombre, token }) {
   const [tiempo, setTiempo] = useState('130')
   const [tema, setTema] = useState('Sistema digestivo')
   const [errores, setErrores] = useState('conceptos, lectura')
-  const [resultado, setResultado] = useState('Listo para probar.')
-  const [json, setJson] = useState('--')
+  const [estado, setEstado] = useState('idle')
+  const [resultado, setResultado] = useState(null)
 
   async function probarQuizizz() {
     const id = studentId.trim() || 'A01'
@@ -151,7 +175,7 @@ function QuizizzCard({ studentId, nombre, token }) {
       ],
     }
 
-    setResultado('Enviando a Quizizz...')
+    setEstado('cargando')
 
     try {
       const response = await fetch(`${API_BASE}/integraciones/quizizz/webhook`, {
@@ -159,41 +183,33 @@ function QuizizzCard({ studentId, nombre, token }) {
         headers: { 'Content-Type': 'application/json', 'X-Role-Token': token },
         body: JSON.stringify(cuerpoEnviado),
       })
-      if (!response.ok) throw new Error(`Error: ${response.status}`)
+      if (!response.ok) throw new Error(response.status === 401 ? 'Token de integración inválido.' : `Error: ${response.status}`)
       const data = await response.json()
-      setResultado(`${data.mensaje}\n${data.recomendacion}\nQuiz ID: ${data.quiz_id || 'N/A'} | Materia: ${data.materia || 'N/A'}`)
-      setJson(
-        'ENVIADO A /integraciones/quizizz/webhook:\n' +
-          JSON.stringify(cuerpoEnviado, null, 2) +
-          '\n\nRECIBIDO:\n' +
-          JSON.stringify(data, null, 2)
-      )
+      setResultado(data)
+      setEstado('ok')
     } catch (error) {
-      setResultado(`Error: ${error.message}`)
+      setResultado(error.message)
+      setEstado('error')
     }
   }
 
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col gap-2.5">
       <h5 className="flex items-center gap-2 font-semibold text-slate-800">
-        <Puzzle size={17} className="text-violet-600" />
+        <Puzzle size={17} className="text-brand-600" />
         Quizizz
       </h5>
       <div className="grid grid-cols-2 gap-2">
-        <input type="text" value={quizId} onChange={(e) => setQuizId(e.target.value)} placeholder="Quiz ID" className="border border-brand-200 rounded-lg px-2.5 py-2 text-sm" />
-        <input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} placeholder="Score" className="border border-brand-200 rounded-lg px-2.5 py-2 text-sm" />
-        <input type="number" min="0" value={tiempo} onChange={(e) => setTiempo(e.target.value)} placeholder="Tiempo (seg)" className="border border-brand-200 rounded-lg px-2.5 py-2 text-sm" />
-        <input type="text" value={tema} onChange={(e) => setTema(e.target.value)} placeholder="Tema" className="border border-brand-200 rounded-lg px-2.5 py-2 text-sm" />
-        <textarea value={errores} onChange={(e) => setErrores(e.target.value)} placeholder="Errores (coma separada)" className="col-span-2 border border-brand-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
+        <input type="text" value={quizId} onChange={(e) => setQuizId(e.target.value)} placeholder="Quiz ID" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
+        <input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} placeholder="Score" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
+        <input type="number" min="0" value={tiempo} onChange={(e) => setTiempo(e.target.value)} placeholder="Tiempo (seg)" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
+        <input type="text" value={tema} onChange={(e) => setTema(e.target.value)} placeholder="Tema" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
+        <textarea value={errores} onChange={(e) => setErrores(e.target.value)} placeholder="Errores (coma separada)" className="col-span-2 border border-slate-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
       </div>
       <button onClick={probarQuizizz} className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold transition-colors">
-        Enviar a Quizizz (simulado)
+        Probar conexión con Quizizz
       </button>
-      <div className="bg-white border border-dashed border-brand-200 rounded-lg p-2.5 text-sm text-slate-600 min-h-14 whitespace-pre-wrap">{resultado}</div>
-      <details>
-        <summary className="cursor-pointer text-xs text-brand-700">Ver JSON enviado / recibido</summary>
-        <pre className="text-xs bg-slate-100 p-2 rounded-md overflow-x-auto whitespace-pre-wrap mt-1.5">{json}</pre>
-      </details>
+      <ResultadoIntegracion estado={estado} resultado={resultado} />
     </div>
   )
 }
@@ -254,7 +270,7 @@ function CargaArchivoCard({ sesion, onSesionExpirada }) {
       <button onClick={cargarArchivo} className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold">
         Cargar archivo
       </button>
-      <div className="bg-white border border-dashed border-brand-200 rounded-lg p-2.5 text-sm text-slate-600 min-h-14">
+      <div className="bg-white border border-dashed border-slate-200 rounded-lg p-2.5 text-sm text-slate-600 min-h-14">
         {resultado}
         {errores.length > 0 && (
           <ul className="mt-2 list-disc list-inside">
