@@ -1,6 +1,14 @@
 import { useRef, useState } from 'react'
 import { Gamepad2, Puzzle, Upload, Download, CheckCircle2, XCircle, Lightbulb } from 'lucide-react'
 import { API_BASE, fetchConSesion } from '../api.js'
+import SubNav from './SubNav.jsx'
+import InfoTooltip from './InfoTooltip.jsx'
+
+const SECCIONES = [
+  { id: 'kahoot', label: 'Kahoot', icon: Gamepad2 },
+  { id: 'quizizz', label: 'Quizizz', icon: Puzzle },
+  { id: 'carga-masiva', label: 'Carga masiva', icon: Upload },
+]
 
 function parseErrorsFromText(texto) {
   if (!texto) return []
@@ -12,6 +20,7 @@ function parseErrorsFromText(texto) {
 
 export default function IntegracionesTab({ studentId, nombre, sesion, onSesionExpirada }) {
   const [token, setToken] = useState('')
+  const [seccionActiva, setSeccionActiva] = useState('kahoot')
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col gap-5">
@@ -23,24 +32,44 @@ export default function IntegracionesTab({ studentId, nombre, sesion, onSesionEx
         </p>
       </div>
 
-      <div className="flex flex-col gap-1.5">
-        <label className="text-sm font-semibold text-slate-700">Token de integración</label>
-        <input
-          type="password"
-          autoComplete="off"
-          value={token}
-          onChange={(event) => setToken(event.target.value)}
-          placeholder="Token de la plataforma"
-          className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500 max-w-md"
-        />
-      </div>
+      <SubNav secciones={SECCIONES} activa={seccionActiva} onChange={setSeccionActiva} />
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <KahootCard studentId={studentId} nombre={nombre} token={token} />
-        <QuizizzCard studentId={studentId} nombre={nombre} token={token} />
-      </div>
+      {seccionActiva !== 'carga-masiva' && (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-1.5">
+            <label className="text-sm font-semibold text-slate-700">Token de integración</label>
+            <InfoTooltip texto="Es un secreto que configura el administrador del servidor (variable de entorno del backend). Pedíselo al equipo técnico — no se genera automáticamente desde esta pantalla." />
+          </div>
+          <input
+            type="password"
+            autoComplete="off"
+            value={token}
+            onChange={(event) => setToken(event.target.value)}
+            placeholder="Token de la plataforma"
+            className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500 max-w-md"
+          />
+        </div>
+      )}
 
-      {sesion && <CargaArchivoCard sesion={sesion} onSesionExpirada={onSesionExpirada} />}
+      {seccionActiva === 'kahoot' && (
+        <div className="max-w-xl">
+          <KahootCard studentId={studentId} nombre={nombre} token={token} />
+        </div>
+      )}
+
+      {seccionActiva === 'quizizz' && (
+        <div className="max-w-xl">
+          <QuizizzCard studentId={studentId} nombre={nombre} token={token} />
+        </div>
+      )}
+
+      {seccionActiva === 'carga-masiva' && (
+        sesion ? (
+          <CargaArchivoCard sesion={sesion} onSesionExpirada={onSesionExpirada} />
+        ) : (
+          <p className="text-sm text-slate-500">Necesitás iniciar sesión para usar la carga masiva.</p>
+        )
+      )}
     </div>
   )
 }
@@ -253,7 +282,7 @@ function CargaArchivoCard({ sesion, onSesionExpirada }) {
   }
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col gap-2.5">
+    <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col gap-2.5 max-w-xl">
       <h5 className="font-semibold text-slate-800 flex items-center gap-2">
         <Upload size={17} className="text-brand-700" />
         Carga masiva de archivo

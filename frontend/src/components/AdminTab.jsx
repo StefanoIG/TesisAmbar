@@ -1,9 +1,17 @@
 import { useEffect, useState } from 'react'
-import { Settings, Check, X } from 'lucide-react'
+import { Settings, Check, X, Users } from 'lucide-react'
 import { API_BASE, fetchConSesion } from '../api.js'
 import Spinner from './Spinner.jsx'
+import SubNav from './SubNav.jsx'
+
+const SECCIONES = [
+  { id: 'docentes', label: 'Docentes', icon: Users },
+  { id: 'llm', label: 'Configuración LLM', icon: Settings },
+]
 
 export default function AdminTab({ sesion, onSesionExpirada }) {
+  const [seccionActiva, setSeccionActiva] = useState('docentes')
+
   const [docentes, setDocentes] = useState(null)
   const [docentesError, setDocentesError] = useState('')
 
@@ -155,148 +163,156 @@ export default function AdminTab({ sesion, onSesionExpirada }) {
         <h3 className="text-lg font-semibold text-slate-800">Panel admin</h3>
       </div>
 
-      <section className="flex flex-col gap-3">
-        <h4 className="font-semibold text-slate-800">Crear docente / admin</h4>
-        <form onSubmit={crearDocente} className="flex flex-col gap-3 max-w-md">
-          <div className="flex flex-col gap-1.5">
-            <label className="text-sm font-semibold text-slate-700">Usuario</label>
-            <input
-              type="text"
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-              className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-sm font-semibold text-slate-700">Contraseña</label>
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-sm font-semibold text-slate-700">Rol</label>
-            <select
-              value={role}
-              onChange={(event) => setRole(event.target.value)}
-              className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
-            >
-              <option value="docente">Docente</option>
-              <option value="admin">Admin</option>
-            </select>
-          </div>
-          <button type="submit" className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold">
-            Crear cuenta
-          </button>
-          {crearMsg && (
-            <p className={`text-sm ${crearMsg.ok ? 'text-green-600' : 'text-red-600'}`}>{crearMsg.texto}</p>
-          )}
-        </form>
-      </section>
+      <SubNav secciones={SECCIONES} activa={seccionActiva} onChange={setSeccionActiva} />
 
-      <section>
-        <h4 className="font-semibold text-slate-800 mb-3">Cuentas existentes</h4>
-        {docentesError && <p className="text-sm text-red-600">{docentesError}</p>}
-        {!docentes && !docentesError && <Spinner label="Cargando..." />}
-        {docentes && docentes.length === 0 && <p className="text-sm text-slate-500">No hay cuentas creadas todavía.</p>}
-        {docentes && docentes.length > 0 && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wide border-b border-slate-200">
-                  <th className="px-3 py-2.5">Usuario</th>
-                  <th className="px-3 py-2.5">Rol</th>
-                  <th className="px-3 py-2.5">Estado</th>
-                  <th className="px-3 py-2.5"></th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {docentes.map((d) => (
-                  <tr key={d.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="px-3 py-2.5">{d.username}</td>
-                    <td className="px-3 py-2.5">{d.role}</td>
-                    <td className="px-3 py-2.5 flex items-center gap-1.5">
-                      {d.activo ? <Check size={14} className="text-green-600" /> : <X size={14} className="text-red-500" />}
-                      {d.activo ? 'Activo' : 'Inactivo'}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <button
-                        onClick={() => toggleActivo(d.id, !d.activo)}
-                        className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg px-3 py-1.5 text-xs font-medium"
-                      >
-                        {d.activo ? 'Desactivar' : 'Activar'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+      {seccionActiva === 'docentes' && (
+        <>
+          <section className="flex flex-col gap-3">
+            <h4 className="font-semibold text-slate-800">Crear docente / admin</h4>
+            <form onSubmit={crearDocente} className="flex flex-col gap-3 max-w-md">
+              <div className="flex flex-col gap-1.5">
+                <label className="text-sm font-semibold text-slate-700">Usuario</label>
+                <input
+                  type="text"
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                  className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label className="text-sm font-semibold text-slate-700">Contraseña</label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label className="text-sm font-semibold text-slate-700">Rol</label>
+                <select
+                  value={role}
+                  onChange={(event) => setRole(event.target.value)}
+                  className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+                >
+                  <option value="docente">Docente</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </div>
+              <button type="submit" className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold">
+                Crear cuenta
+              </button>
+              {crearMsg && (
+                <p className={`text-sm ${crearMsg.ok ? 'text-green-600' : 'text-red-600'}`}>{crearMsg.texto}</p>
+              )}
+            </form>
+          </section>
 
-      <section>
-        <h4 className="font-semibold text-slate-800 mb-3">Configuración de LLM</h4>
-        <form onSubmit={guardarConfigLlm} className="flex flex-col gap-3 max-w-md">
-          <div className="flex flex-col gap-1.5">
-            <label className="text-sm font-semibold text-slate-700">Proveedor (ai_provider)</label>
-            <input
-              type="text"
-              value={llm.ai_provider}
-              onChange={(event) => setLlm({ ...llm, ai_provider: event.target.value })}
-              className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-sm font-semibold text-slate-700">Modelo (ai_model)</label>
-            <input
-              type="text"
-              value={llm.ai_model}
-              onChange={(event) => setLlm({ ...llm, ai_model: event.target.value })}
-              className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-sm font-semibold text-slate-700">Base URL (ai_base_url)</label>
-            <input
-              type="text"
-              value={llm.ai_base_url}
-              onChange={(event) => setLlm({ ...llm, ai_base_url: event.target.value })}
-              className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
-            />
-          </div>
-          <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
-            <input
-              type="checkbox"
-              checked={llm.ai_enabled}
-              onChange={(event) => setLlm({ ...llm, ai_enabled: event.target.checked })}
-            />
-            IA habilitada
-          </label>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-sm font-semibold text-slate-700">API keys actuales (enmascaradas)</label>
-            <p className="text-sm text-slate-500">{llmKeys}</p>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-sm font-semibold text-slate-700">Nueva API key (opcional)</label>
-            <input
-              type="password"
-              autoComplete="off"
-              value={apiKey}
-              onChange={(event) => setApiKey(event.target.value)}
-              placeholder="Dejar vacío para no cambiarla"
-              className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
-            />
-          </div>
-          <button type="submit" className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold">
-            Guardar config LLM
-          </button>
-          {llmMsg && <p className={`text-sm ${llmMsg.ok ? 'text-green-600' : 'text-red-600'}`}>{llmMsg.texto}</p>}
-        </form>
-      </section>
+          <section>
+            <h4 className="font-semibold text-slate-800 mb-3">Cuentas existentes</h4>
+            {docentesError && <p className="text-sm text-red-600">{docentesError}</p>}
+            {!docentes && !docentesError && <Spinner label="Cargando..." />}
+            {docentes && docentes.length === 0 && <p className="text-sm text-slate-500">No hay cuentas creadas todavía.</p>}
+            {docentes && docentes.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wide border-b border-slate-200">
+                      <th className="px-3 py-2.5">Usuario</th>
+                      <th className="px-3 py-2.5">Rol</th>
+                      <th className="px-3 py-2.5">Estado</th>
+                      <th className="px-3 py-2.5"></th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {docentes.map((d) => (
+                      <tr key={d.id} className="hover:bg-slate-50 transition-colors">
+                        <td className="px-3 py-2.5">{d.username}</td>
+                        <td className="px-3 py-2.5">{d.role}</td>
+                        <td className="px-3 py-2.5 flex items-center gap-1.5">
+                          {d.activo ? <Check size={14} className="text-green-600" /> : <X size={14} className="text-red-500" />}
+                          {d.activo ? 'Activo' : 'Inactivo'}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <button
+                            onClick={() => toggleActivo(d.id, !d.activo)}
+                            className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg px-3 py-1.5 text-xs font-medium"
+                          >
+                            {d.activo ? 'Desactivar' : 'Activar'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
+      {seccionActiva === 'llm' && (
+        <section>
+          <h4 className="font-semibold text-slate-800 mb-3">Configuración de LLM</h4>
+          <form onSubmit={guardarConfigLlm} className="flex flex-col gap-3 max-w-md">
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-semibold text-slate-700">Proveedor (ai_provider)</label>
+              <input
+                type="text"
+                value={llm.ai_provider}
+                onChange={(event) => setLlm({ ...llm, ai_provider: event.target.value })}
+                className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-semibold text-slate-700">Modelo (ai_model)</label>
+              <input
+                type="text"
+                value={llm.ai_model}
+                onChange={(event) => setLlm({ ...llm, ai_model: event.target.value })}
+                className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-semibold text-slate-700">Base URL (ai_base_url)</label>
+              <input
+                type="text"
+                value={llm.ai_base_url}
+                onChange={(event) => setLlm({ ...llm, ai_base_url: event.target.value })}
+                className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={llm.ai_enabled}
+                onChange={(event) => setLlm({ ...llm, ai_enabled: event.target.checked })}
+              />
+              IA habilitada
+            </label>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-semibold text-slate-700">API keys actuales (enmascaradas)</label>
+              <p className="text-sm text-slate-500">{llmKeys}</p>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-semibold text-slate-700">Nueva API key (opcional)</label>
+              <input
+                type="password"
+                autoComplete="off"
+                value={apiKey}
+                onChange={(event) => setApiKey(event.target.value)}
+                placeholder="Dejar vacío para no cambiarla"
+                className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+              />
+            </div>
+            <button type="submit" className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold">
+              Guardar config LLM
+            </button>
+            {llmMsg && <p className={`text-sm ${llmMsg.ok ? 'text-green-600' : 'text-red-600'}`}>{llmMsg.texto}</p>}
+          </form>
+        </section>
+      )}
     </div>
   )
 }

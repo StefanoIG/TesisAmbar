@@ -1,19 +1,44 @@
-import { useState } from 'react'
-import { GraduationCap, Users, TrendingUp, AlertTriangle } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { GraduationCap, Users, TrendingUp, AlertTriangle, Search } from 'lucide-react'
 import { API_BASE, fetchConSesion } from '../api.js'
 import Spinner from './Spinner.jsx'
 import StatTile from './StatTile.jsx'
 
 export default function DocenteTab({ sesion, onSesionExpirada }) {
-  const [ids, setIds] = useState('')
+  const [estudiantesDisponibles, setEstudiantesDisponibles] = useState(null)
+  const [estudiantesError, setEstudiantesError] = useState('')
+  const [seleccionados, setSeleccionados] = useState([])
+  const [busqueda, setBusqueda] = useState('')
+
   const [cargando, setCargando] = useState(false)
   const [error, setError] = useState('')
   const [resumen, setResumen] = useState(null)
   const [alertas, setAlertas] = useState(null)
 
+  useEffect(() => {
+    cargarEstudiantesDisponibles()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  async function cargarEstudiantesDisponibles() {
+    try {
+      const response = await fetchConSesion(`${API_BASE}/docente/resumen-curso`, {}, sesion.token, onSesionExpirada)
+      if (!response.ok) throw new Error(`Error: ${response.status}`)
+      const data = await response.json()
+      setEstudiantesDisponibles(data.estudiantes || [])
+      setEstudiantesError('')
+    } catch {
+      setEstudiantesError('No se pudo cargar la lista de estudiantes.')
+      setEstudiantesDisponibles([])
+    }
+  }
+
+  function toggleSeleccion(id) {
+    setSeleccionados((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
+  }
+
   function query() {
-    const trimmed = ids.trim()
-    return trimmed ? `?student_ids=${encodeURIComponent(trimmed)}` : ''
+    return seleccionados.length > 0 ? `?student_ids=${encodeURIComponent(seleccionados.join(','))}` : ''
   }
 
   async function cargarResumenCurso() {
@@ -50,6 +75,15 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
     }
   }
 
+  const estudiantesFiltrados = (estudiantesDisponibles || []).filter((estudiante) => {
+    const texto = busqueda.trim().toLowerCase()
+    if (!texto) return true
+    return (
+      estudiante.student_id.toLowerCase().includes(texto) ||
+      (estudiante.nombre || '').toLowerCase().includes(texto)
+    )
+  })
+
   return (
     <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col gap-4">
       <div className="flex items-center gap-2">
@@ -61,14 +95,51 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
       </p>
 
       <div className="flex flex-col gap-1.5 max-w-md">
-        <label className="text-sm font-semibold text-slate-700">IDs de estudiantes (separados por coma, vacío = todos)</label>
-        <input
-          type="text"
-          value={ids}
-          onChange={(event) => setIds(event.target.value)}
-          placeholder="Ej: A01,A02,A03"
-          className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
-        />
+        <label className="text-sm font-semibold text-slate-700">Estudiantes a incluir (vacío = todos)</label>
+
+        {estudiantesDisponibles === null && !estudiantesError && <Spinner label="Cargando estudiantes..." />}
+        {estudiantesError && <p className="text-sm text-red-600">{estudiantesError}</p>}
+
+        {estudiantesDisponibles && estudiantesDisponibles.length === 0 && (
+          <p className="text-sm text-slate-500">Todavía no hay estudiantes registrados.</p>
+        )}
+
+        {estudiantesDisponibles && estudiantesDisponibles.length > 0 && (
+          <div className="border-2 border-slate-200 rounded-lg overflow-hidden">
+            <div className="flex items-center gap-2 border-b border-slate-200 px-2.5 py-1.5">
+              <Search size={14} className="text-slate-400 shrink-0" />
+              <input
+                type="text"
+                value={busqueda}
+                onChange={(event) => setBusqueda(event.target.value)}
+                placeholder="Buscar por nombre o ID..."
+                className="w-full text-sm focus:outline-none"
+              />
+            </div>
+            <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
+              {estudiantesFiltrados.length === 0 && (
+                <p className="text-sm text-slate-500 px-3 py-2">Sin coincidencias.</p>
+              )}
+              {estudiantesFiltrados.map((estudiante) => (
+                <label
+                  key={estudiante.student_id}
+                  className="flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-slate-50 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={seleccionados.includes(estudiante.student_id)}
+                    onChange={() => toggleSeleccion(estudiante.student_id)}
+                  />
+                  {estudiante.nombre ? `${estudiante.nombre} (${estudiante.student_id})` : estudiante.student_id}
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {seleccionados.length > 0 && (
+          <p className="text-xs text-slate-500">{seleccionados.length} estudiante(s) seleccionado(s).</p>
+        )}
       </div>
 
       <div className="flex gap-2.5">
