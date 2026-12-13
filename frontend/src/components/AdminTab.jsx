@@ -148,7 +148,7 @@ export default function AdminTab({ sesion, onSesionExpirada }) {
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-lg p-6 flex flex-col gap-6">
+    <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 flex flex-col gap-6">
       <div className="flex items-center gap-2">
         <Settings className="text-brand-700" size={20} />
         <h3 className="text-lg font-semibold text-slate-800">Panel admin</h3>

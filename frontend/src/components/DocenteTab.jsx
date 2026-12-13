@@ -49,7 +49,7 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-lg p-6 flex flex-col gap-4">
+    <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 flex flex-col gap-4">
       <div className="flex items-center gap-2">
         <GraduationCap className="text-brand-700" size={20} />
         <h3 className="text-lg font-semibold text-slate-800">Panel docente</h3>

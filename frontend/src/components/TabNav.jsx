@@ -16,7 +16,7 @@ export default function TabNav({ activeTab, onChange, role }) {
   })
 
   return (
-    <nav className="bg-white rounded-2xl shadow-lg max-w-5xl w-full p-1.5 flex gap-1 overflow-x-auto">
+    <nav className="bg-white rounded-2xl shadow-sm border border-slate-200 max-w-5xl w-full p-1.5 flex gap-1 overflow-x-auto">
       {tabs.map((tab) => {
         const Icon = tab.icon
         const isActive = activeTab === tab.id

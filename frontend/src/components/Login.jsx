@@ -37,7 +37,7 @@ export default function Login({ onLogin }) {
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-lg max-w-md w-full p-6">
+    <div className="bg-white rounded-2xl shadow-sm border border-slate-200 max-w-md w-full p-6">
       <div className="flex items-center gap-2 mb-4">
         <Lock className="text-brand-700" size={20} />
         <h3 className="text-lg font-semibold text-slate-800">Iniciar sesión (docente / admin)</h3>

@@ -66,7 +66,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col items-center gap-4 p-5">
       {toast && (
-        <div className="fixed top-4 right-4 z-50 bg-amber-50 border border-amber-300 text-amber-800 rounded-xl shadow-lg px-4 py-3 flex items-center gap-2 text-sm max-w-sm">
+        <div className="fixed top-4 right-4 z-50 bg-amber-50 border border-amber-300 text-amber-800 rounded-xl shadow-md px-4 py-3 flex items-center gap-2 text-sm max-w-sm">
           <AlertTriangle size={18} className="shrink-0" />
           <span>{toast}</span>
         </div>

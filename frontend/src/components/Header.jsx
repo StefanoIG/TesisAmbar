@@ -2,7 +2,7 @@ import { Bot, LogOut } from 'lucide-react'
 
 export default function Header({ sesion, onLogout }) {
   return (
-    <header className="bg-white rounded-2xl shadow-lg max-w-5xl w-full px-5 py-4 flex items-center justify-between gap-4">
+    <header className="bg-white rounded-2xl shadow-sm border border-slate-200 max-w-5xl w-full px-5 py-4 flex items-center justify-between gap-4">
       <div className="flex items-center gap-2">
         <Bot className="text-brand-700" size={22} />
         <span className="font-semibold text-slate-800">Agente Educativo Inteligente</span>

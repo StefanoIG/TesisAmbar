@@ -1,6 +1,9 @@
 // Fetch wrapper: base URL, manejo de token de sesión, y notificación de sesión expirada.
 
-export const API_BASE = 'http://127.0.0.1:8000'
+// Configurable por entorno (frontend/.env, variable VITE_API_BASE) en vez de quedar
+// quemada en el código fuente — así cambiar de backend no requiere tocar ni recompilar nada
+// manualmente más que la build, y el valor real de despliegue no vive versionado en git.
+export const API_BASE = import.meta.env.VITE_API_BASE || 'http://127.0.0.1:8000'
 
 const SESSION_KEYS = {
   token: 'authToken',

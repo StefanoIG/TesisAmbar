@@ -77,7 +77,7 @@ export default function ChatTab({ studentId, setStudentId, nombre, setNombre }) 
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-lg flex flex-col overflow-hidden h-[600px]">
+    <div className="bg-white rounded-2xl shadow-sm border border-slate-200 flex flex-col overflow-hidden h-[600px]">
       <div className="bg-brand-700 text-white px-5 py-4 flex items-center justify-center gap-2 font-semibold">
         <Bot size={20} />
         Agente Educativo Inteligente
