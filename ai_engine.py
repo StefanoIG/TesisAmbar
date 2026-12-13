@@ -227,8 +227,18 @@ class AIFeedbackEngine:
             }
 
         if historial_size > 1:
+            # Rotación de respuestas: evita repetir la misma frase palabra por palabra
+            # ante mensajes sin palabra clave reconocida (se nota de inmediato en una
+            # conversación real y delata el motor de reglas más de lo necesario).
+            sin_palabra_clave = [
+                "No reconocí un tema puntual ahí. Probá con una palabra clave: ecuaciones, comprensión lectora, célula, SQL, JOIN...",
+                "No estoy seguro de qué repasar con ese mensaje. ¿Podés ser más específico? Por ejemplo: 'explícame la célula' o 'no entiendo JOIN'.",
+                "Decime una materia o un error concreto y te ayudo con eso. Por ejemplo: ortografía, historia, Python, normalización.",
+                "Todavía no te entendí. Escribí el nombre de un tema (ecuaciones, SQL, célula, ortografía...) y seguimos desde ahí.",
+            ]
+            indice = (historial_size + len(texto)) % len(sin_palabra_clave)
             return {
-                "respuesta": "Puedo seguir ayudándote con ese tema. Si quieres, escribe una palabra clave como ecuaciones, comprensión lectora, célula o SQL.",
+                "respuesta": sin_palabra_clave[indice],
                 "fuente": "reglas",
             }
 
