@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Bot, Send, Eraser, X } from 'lucide-react'
+import { Send, Eraser, X } from 'lucide-react'
 import { API_BASE } from '../api.js'
 import Spinner from './Spinner.jsx'
 
@@ -79,12 +79,7 @@ export default function ChatTab({ studentId, setStudentId, nombre, setNombre }) 
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-stone-200 flex flex-col overflow-hidden h-[600px] max-w-3xl">
-      <div className="bg-brand-700 text-white px-5 py-4 flex items-center justify-center gap-2 font-semibold">
-        <Bot size={20} />
-        Agente Educativo Inteligente
-      </div>
-
-      <div className="flex flex-wrap gap-2 px-4 pt-3 pb-1">
+      <div className="flex flex-wrap gap-2 px-4 pt-4 pb-1">
         <input
           type="text"
           placeholder="ID estudiante"
@@ -106,7 +101,7 @@ export default function ChatTab({ studentId, setStudentId, nombre, setNombre }) 
           <button
             key={texto}
             onClick={() => enviarChat(texto)}
-            className="border border-brand-200 bg-brand-50 text-brand-700 rounded-full px-3 py-1.5 text-xs hover:bg-brand-100 transition-colors"
+            className="border border-stone-200 text-stone-600 rounded-md px-2.5 py-1.5 text-xs hover:border-brand-400 hover:text-brand-700 transition-colors"
           >
             {texto}
           </button>

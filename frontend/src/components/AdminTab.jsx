@@ -253,11 +253,6 @@ export default function AdminTab({ sesion, onSesionExpirada }) {
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-stone-200 p-6 flex flex-col gap-6">
-      <div className="flex items-center gap-2">
-        <Settings className="text-brand-700" size={20} />
-        <h3 className="text-lg font-semibold text-stone-800">Panel admin</h3>
-      </div>
-
       <SubNav secciones={SECCIONES} activa={seccionActiva} onChange={setSeccionActiva} />
 
       {seccionActiva === 'docentes' && (
@@ -432,10 +427,10 @@ export default function AdminTab({ sesion, onSesionExpirada }) {
                       key={preset.horas}
                       type="button"
                       onClick={() => setTokenTtlHoras(String(preset.horas))}
-                      className={`rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors ${
+                      className={`rounded-md px-3.5 py-1.5 text-sm font-medium border transition-colors ${
                         Number(tokenTtlHoras) === preset.horas
-                          ? 'bg-brand-700 text-white'
-                          : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                          ? 'bg-brand-700 text-white border-brand-700'
+                          : 'bg-white text-stone-600 border-stone-200 hover:border-brand-400'
                       }`}
                     >
                       {preset.label}

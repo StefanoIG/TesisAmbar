@@ -58,7 +58,7 @@ export default function App() {
 
   // Si el usuario pierde el rol que requería la tab activa (ej. logout), volver a chat.
   useEffect(() => {
-    if (!sesion && (activeTab === 'docente' || activeTab === 'admin')) {
+    if (!sesion && (activeTab === 'docente' || activeTab === 'admin' || activeTab === 'integraciones')) {
       setActiveTab('chat')
     }
     if (sesion && sesion.role !== 'admin' && activeTab === 'admin') {
@@ -108,7 +108,7 @@ export default function App() {
                 setNombre={setNombre}
               />
             )}
-            {activeTab === 'integraciones' && (
+            {activeTab === 'integraciones' && sesion && (sesion.role === 'docente' || sesion.role === 'admin') && (
               <IntegracionesTab
                 studentId={studentId}
                 nombre={nombre}

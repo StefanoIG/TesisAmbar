@@ -24,13 +24,10 @@ export default function IntegracionesTab({ studentId, nombre, sesion, onSesionEx
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-stone-200 p-6 flex flex-col gap-5">
-      <div>
-        <h3 className="text-lg font-semibold text-stone-800">Integraciones</h3>
-        <p className="text-sm text-stone-500 mt-1">
-          Kahoot y Quizizz envían los resultados de cada quiz a su propio webhook. Pegá el token de
-          integración de la plataforma y probá la conexión enviando un resultado.
-        </p>
-      </div>
+      <p className="text-sm text-stone-500">
+        Kahoot y Quizizz envían los resultados de cada quiz a su propio webhook. Pegá el token de
+        integración de la plataforma y probá la conexión enviando un resultado.
+      </p>
 
       <SubNav secciones={SECCIONES} activa={seccionActiva} onChange={setSeccionActiva} />
 

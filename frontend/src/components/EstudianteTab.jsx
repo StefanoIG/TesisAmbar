@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Trophy, Lightbulb, BarChart3, Send, Eraser, Flame, Star, Target } from 'lucide-react'
+import { Trophy, Lightbulb, Send, Eraser } from 'lucide-react'
 import { API_BASE } from '../api.js'
 import StatTile from './StatTile.jsx'
 
@@ -205,10 +205,10 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
                 type="button"
                 key={error}
                 onClick={() => toggleError(error)}
-                className={`rounded-full px-3 py-1.5 text-xs transition-colors ${
+                className={`rounded-md px-3 py-1.5 text-xs border transition-colors ${
                   erroresSeleccionados.includes(error)
-                    ? 'bg-green-600 text-white'
-                    : 'bg-brand-600 text-white hover:bg-brand-700'
+                    ? 'bg-brand-700 text-white border-brand-700'
+                    : 'bg-white text-stone-600 border-stone-200 hover:border-brand-400'
                 }`}
               >
                 {error}
@@ -270,15 +270,12 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
       )}
 
       <div className="mt-2">
-        <h4 className="font-semibold text-stone-800 mb-3 flex items-center gap-2">
-          <BarChart3 size={18} className="text-brand-700" />
-          Tu progreso
-        </h4>
+        <h4 className="font-semibold text-stone-800 mb-3">Tu progreso</h4>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <StatTile label="Puntos totales" value={progreso.puntos} icon={Star} />
-          <StatTile label="Racha" value={`${progreso.racha} días`} icon={Flame} />
-          <StatTile label="Nivel" value={progreso.nivel} icon={Target} />
-          <StatTile label="Promedio" value={progreso.promedio} icon={BarChart3} />
+          <StatTile label="Puntos totales" value={progreso.puntos} />
+          <StatTile label="Racha" value={`${progreso.racha} días`} />
+          <StatTile label="Nivel" value={progreso.nivel} />
+          <StatTile label="Promedio" value={progreso.promedio} />
         </div>
       </div>
     </div>

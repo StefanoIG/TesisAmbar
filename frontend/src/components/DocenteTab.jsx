@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { GraduationCap, Users, TrendingUp, AlertTriangle, Search } from 'lucide-react'
+import { Search } from 'lucide-react'
 import { API_BASE, fetchConSesion } from '../api.js'
 import Spinner from './Spinner.jsx'
 import StatTile from './StatTile.jsx'
@@ -86,10 +86,6 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-stone-200 p-6 flex flex-col gap-4">
-      <div className="flex items-center gap-2">
-        <GraduationCap className="text-brand-700" size={20} />
-        <h3 className="text-lg font-semibold text-stone-800">Panel docente</h3>
-      </div>
       <p className="text-sm text-stone-500">
         Resumen del curso completo y estudiantes que necesitan atención prioritaria.
       </p>
@@ -157,8 +153,8 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
       {resumen && (
         <div className="flex flex-col gap-4">
           <div className="grid grid-cols-2 gap-3 max-w-md">
-            <StatTile label="Estudiantes" value={resumen.total_estudiantes} icon={Users} />
-            <StatTile label="Promedio del curso" value={resumen.promedio_curso} icon={TrendingUp} />
+            <StatTile label="Estudiantes" value={resumen.total_estudiantes} />
+            <StatTile label="Promedio del curso" value={resumen.promedio_curso} />
           </div>
           <TablaEstudiantes estudiantes={resumen.estudiantes} />
         </div>
@@ -167,7 +163,7 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
       {alertas && (
         <div className="flex flex-col gap-4">
           <div className="max-w-md">
-            <StatTile label="Necesitan atención" value={alertas.total_alertas} icon={AlertTriangle} />
+            <StatTile label="Necesitan atención" value={alertas.total_alertas} />
           </div>
           <TablaEstudiantes estudiantes={alertas.estudiantes_en_riesgo} conMotivos />
         </div>

@@ -3,7 +3,7 @@ import { Bot, UserRound, Puzzle, GraduationCap, Settings, LogOut, LogIn } from '
 const ALL_TABS = [
   { id: 'chat', label: 'Chat', icon: Bot },
   { id: 'estudiante', label: 'Estudiante', icon: UserRound },
-  { id: 'integraciones', label: 'Integraciones', icon: Puzzle },
+  { id: 'integraciones', label: 'Integraciones', icon: Puzzle, requiresDocente: true },
   { id: 'docente', label: 'Docente', icon: GraduationCap, requiresDocente: true },
   { id: 'admin', label: 'Admin', icon: Settings, requiresAdmin: true },
 ]
