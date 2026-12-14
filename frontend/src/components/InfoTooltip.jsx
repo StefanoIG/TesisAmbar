@@ -26,7 +26,7 @@ export default function InfoTooltip({ texto }) {
       <button
         type="button"
         onClick={() => setVisible((prev) => !prev)}
-        className="text-slate-400 hover:text-brand-600 transition-colors"
+        className="text-stone-400 hover:text-brand-600 transition-colors"
         aria-label="Ayuda"
       >
         <HelpCircle size={15} />
@@ -34,7 +34,7 @@ export default function InfoTooltip({ texto }) {
       {visible && (
         <div
           role="tooltip"
-          className="absolute z-20 left-1/2 -translate-x-1/2 top-full mt-2 w-64 bg-slate-800 text-white text-xs leading-relaxed rounded-lg p-2.5 shadow-lg"
+          className="absolute z-20 left-1/2 -transtone-x-1/2 top-full mt-2 w-64 bg-stone-800 text-white text-xs leading-relaxed rounded-lg p-2.5 shadow-lg"
         >
           {texto}
         </div>

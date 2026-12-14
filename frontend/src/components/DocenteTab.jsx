@@ -85,29 +85,29 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
   })
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col gap-4">
+    <div className="bg-white rounded-xl shadow-sm border border-stone-200 p-6 flex flex-col gap-4">
       <div className="flex items-center gap-2">
         <GraduationCap className="text-brand-700" size={20} />
-        <h3 className="text-lg font-semibold text-slate-800">Panel docente</h3>
+        <h3 className="text-lg font-semibold text-stone-800">Panel docente</h3>
       </div>
-      <p className="text-sm text-slate-500">
+      <p className="text-sm text-stone-500">
         Resumen del curso completo y estudiantes que necesitan atención prioritaria.
       </p>
 
       <div className="flex flex-col gap-1.5 max-w-md">
-        <label className="text-sm font-semibold text-slate-700">Estudiantes a incluir (vacío = todos)</label>
+        <label className="text-sm font-semibold text-stone-700">Estudiantes a incluir (vacío = todos)</label>
 
         {estudiantesDisponibles === null && !estudiantesError && <Spinner label="Cargando estudiantes..." />}
         {estudiantesError && <p className="text-sm text-red-600">{estudiantesError}</p>}
 
         {estudiantesDisponibles && estudiantesDisponibles.length === 0 && (
-          <p className="text-sm text-slate-500">Todavía no hay estudiantes registrados.</p>
+          <p className="text-sm text-stone-500">Todavía no hay estudiantes registrados.</p>
         )}
 
         {estudiantesDisponibles && estudiantesDisponibles.length > 0 && (
-          <div className="border-2 border-slate-200 rounded-lg overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-slate-200 px-2.5 py-1.5">
-              <Search size={14} className="text-slate-400 shrink-0" />
+          <div className="border-2 border-stone-200 rounded-lg overflow-hidden">
+            <div className="flex items-center gap-2 border-b border-stone-200 px-2.5 py-1.5">
+              <Search size={14} className="text-stone-400 shrink-0" />
               <input
                 type="text"
                 value={busqueda}
@@ -116,14 +116,14 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
                 className="w-full text-sm focus:outline-none"
               />
             </div>
-            <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
+            <div className="max-h-48 overflow-y-auto divide-y divide-stone-100">
               {estudiantesFiltrados.length === 0 && (
-                <p className="text-sm text-slate-500 px-3 py-2">Sin coincidencias.</p>
+                <p className="text-sm text-stone-500 px-3 py-2">Sin coincidencias.</p>
               )}
               {estudiantesFiltrados.map((estudiante) => (
                 <label
                   key={estudiante.student_id}
-                  className="flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-slate-50 cursor-pointer"
+                  className="flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-stone-50 cursor-pointer"
                 >
                   <input
                     type="checkbox"
@@ -138,7 +138,7 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
         )}
 
         {seleccionados.length > 0 && (
-          <p className="text-xs text-slate-500">{seleccionados.length} estudiante(s) seleccionado(s).</p>
+          <p className="text-xs text-stone-500">{seleccionados.length} estudiante(s) seleccionado(s).</p>
         )}
       </div>
 
@@ -178,14 +178,14 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
 
 function TablaEstudiantes({ estudiantes, conMotivos = false }) {
   if (!estudiantes || estudiantes.length === 0) {
-    return <p className="text-sm text-slate-500">No hay datos para mostrar.</p>
+    return <p className="text-sm text-stone-500">No hay datos para mostrar.</p>
   }
 
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead>
-          <tr className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wide border-b border-slate-200">
+          <tr className="text-left text-xs font-semibold text-stone-500 uppercase tracking-wide border-b border-stone-200">
             <th className="px-3 py-2.5">ID</th>
             <th className="px-3 py-2.5">Nombre</th>
             <th className="px-3 py-2.5">Nivel</th>
@@ -195,9 +195,9 @@ function TablaEstudiantes({ estudiantes, conMotivos = false }) {
             {conMotivos && <th className="px-3 py-2.5">Motivo de alerta</th>}
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-100">
+        <tbody className="divide-y divide-stone-100">
           {estudiantes.map((estudiante) => (
-            <tr key={estudiante.student_id} className={`hover:bg-slate-50 transition-colors ${conMotivos ? 'bg-red-50/60' : ''}`}>
+            <tr key={estudiante.student_id} className={`hover:bg-stone-50 transition-colors ${conMotivos ? 'bg-red-50/60' : ''}`}>
               <td className="px-3 py-2.5">{estudiante.student_id}</td>
               <td className="px-3 py-2.5">{estudiante.nombre || '--'}</td>
               <td className="px-3 py-2.5">{estudiante.nivel_actual}</td>

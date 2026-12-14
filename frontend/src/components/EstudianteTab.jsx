@@ -124,8 +124,8 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
   }
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col gap-4 max-w-3xl">
-      <h3 className="text-lg font-semibold text-slate-800">Registra tu intento</h3>
+    <div className="bg-white rounded-xl shadow-sm border border-stone-200 p-6 flex flex-col gap-4 max-w-3xl">
+      <h3 className="text-lg font-semibold text-stone-800">Registra tu intento</h3>
 
       <form onSubmit={enviar} className="flex flex-col gap-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -135,7 +135,7 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
               value={studentId}
               onChange={(event) => setStudentId(event.target.value)}
               placeholder="Ej: A01"
-              className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+              className="border-2 border-stone-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
             />
           </Field>
           <Field label="Nombre (opcional)">
@@ -144,7 +144,7 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
               value={nombre}
               onChange={(event) => setNombre(event.target.value)}
               placeholder="Tu nombre"
-              className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+              className="border-2 border-stone-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
             />
           </Field>
           <Field label="Puntaje">
@@ -156,7 +156,7 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
               value={score}
               onChange={(event) => setScore(event.target.value)}
               placeholder="0-100"
-              className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+              className="border-2 border-stone-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
             />
           </Field>
           <Field label="Tiempo de respuesta (segundos)">
@@ -167,7 +167,7 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
               value={tiempo}
               onChange={(event) => setTiempo(event.target.value)}
               placeholder="Ej: 180"
-              className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+              className="border-2 border-stone-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
             />
           </Field>
         </div>
@@ -194,7 +194,7 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
             value={temaEspecifico}
             onChange={(event) => setTemaEspecifico(event.target.value)}
             placeholder="Ej: ecuaciones lineales, comprensión lectora, célula"
-            className="mt-2 border-2 border-slate-200 rounded-lg px-3 py-2 text-sm w-full focus:outline-none focus:border-brand-500"
+            className="mt-2 border-2 border-stone-200 rounded-lg px-3 py-2 text-sm w-full focus:outline-none focus:border-brand-500"
           />
         </Field>
 
@@ -219,7 +219,7 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
             value={erroresCustom}
             onChange={(event) => setErroresCustom(event.target.value)}
             placeholder="O escribe errores personalizados (separados por comas)"
-            className="mt-2 border-2 border-slate-200 rounded-lg px-3 py-2 text-sm w-full min-h-16 resize-y focus:outline-none focus:border-brand-500"
+            className="mt-2 border-2 border-stone-200 rounded-lg px-3 py-2 text-sm w-full min-h-16 resize-y focus:outline-none focus:border-brand-500"
           />
         </Field>
 
@@ -235,7 +235,7 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
           <button
             type="button"
             onClick={limpiar}
-            className="flex-1 flex items-center justify-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg py-2.5 text-sm font-semibold"
+            className="flex-1 flex items-center justify-center gap-1.5 bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-lg py-2.5 text-sm font-semibold"
           >
             <Eraser size={15} />
             Limpiar
@@ -247,21 +247,21 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
 
       {feedback && (
         <div className="flex flex-col gap-2">
-          <div className="bg-green-50 border-l-4 border-green-500 rounded-lg px-4 py-2.5 text-sm text-slate-800">
+          <div className="bg-green-50 border-l-4 border-green-500 rounded-lg px-4 py-2.5 text-sm text-stone-800">
             {feedback.mensaje}
             {feedback.puntos_obtenidos ? (
               <span className="ml-2 inline-block bg-green-600 text-white rounded-full px-2 py-0.5 text-xs">
                 +{feedback.puntos_obtenidos} pts
               </span>
             ) : null}
-            <span className="ml-2 text-xs text-slate-500">(fuente: {feedback.fuente || 'desconocida'})</span>
+            <span className="ml-2 text-xs text-stone-500">(fuente: {feedback.fuente || 'desconocida'})</span>
           </div>
-          <div className="bg-slate-100 rounded-lg px-4 py-2.5 text-sm text-slate-800 flex items-start gap-2">
+          <div className="bg-stone-100 rounded-lg px-4 py-2.5 text-sm text-stone-800 flex items-start gap-2">
             <Lightbulb size={16} className="text-amber-500 shrink-0 mt-0.5" />
             {feedback.recomendacion}
           </div>
           {feedback.insignias_desbloqueadas && feedback.insignias_desbloqueadas.length > 0 && (
-            <div className="bg-amber-50 border-l-4 border-amber-500 rounded-lg px-4 py-2.5 text-sm font-semibold text-slate-800 flex items-start gap-2">
+            <div className="bg-amber-50 border-l-4 border-amber-500 rounded-lg px-4 py-2.5 text-sm font-semibold text-stone-800 flex items-start gap-2">
               <Trophy size={16} className="text-amber-500 shrink-0 mt-0.5" />
               ¡Desbloqueaste: {feedback.insignias_desbloqueadas.join(', ')}!
             </div>
@@ -270,7 +270,7 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
       )}
 
       <div className="mt-2">
-        <h4 className="font-semibold text-slate-800 mb-3 flex items-center gap-2">
+        <h4 className="font-semibold text-stone-800 mb-3 flex items-center gap-2">
           <BarChart3 size={18} className="text-brand-700" />
           Tu progreso
         </h4>
@@ -288,7 +288,7 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
 function Field({ label, children }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <label className="text-sm font-semibold text-slate-700">{label}</label>
+      <label className="text-sm font-semibold text-stone-700">{label}</label>
       {children}
     </div>
   )

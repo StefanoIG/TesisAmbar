@@ -78,7 +78,7 @@ export default function ChatTab({ studentId, setStudentId, nombre, setNombre }) 
   }
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-slate-200 flex flex-col overflow-hidden h-[600px] max-w-3xl">
+    <div className="bg-white rounded-xl shadow-sm border border-stone-200 flex flex-col overflow-hidden h-[600px] max-w-3xl">
       <div className="bg-brand-700 text-white px-5 py-4 flex items-center justify-center gap-2 font-semibold">
         <Bot size={20} />
         Agente Educativo Inteligente
@@ -90,14 +90,14 @@ export default function ChatTab({ studentId, setStudentId, nombre, setNombre }) 
           placeholder="ID estudiante"
           value={studentId}
           onChange={(event) => setStudentId(event.target.value)}
-          className="border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs w-28"
+          className="border border-stone-200 rounded-lg px-2.5 py-1.5 text-xs w-28"
         />
         <input
           type="text"
           placeholder="Nombre (opcional)"
           value={nombre}
           onChange={(event) => setNombre(event.target.value)}
-          className="border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs w-40"
+          className="border border-stone-200 rounded-lg px-2.5 py-1.5 text-xs w-40"
         />
       </div>
 
@@ -124,13 +124,13 @@ export default function ChatTab({ studentId, setStudentId, nombre, setNombre }) 
         )}
       </div>
 
-      <form onSubmit={onSubmit} className="border-t border-slate-200 bg-slate-50 p-3.5 flex flex-col gap-2.5">
+      <form onSubmit={onSubmit} className="border-t border-stone-200 bg-stone-50 p-3.5 flex flex-col gap-2.5">
         <textarea
           value={input}
           onChange={(event) => setInput(event.target.value)}
           onKeyDown={onKeyDown}
           placeholder="Escribe una pregunta o cuéntame qué error quieres repasar... (ej: no entiendo las ecuaciones)"
-          className="w-full min-h-20 resize-y border-2 border-slate-200 rounded-lg p-3 text-sm focus:outline-none focus:border-brand-500"
+          className="w-full min-h-20 resize-y border-2 border-stone-200 rounded-lg p-3 text-sm focus:outline-none focus:border-brand-500"
         />
         <div className="flex gap-2.5">
           <button
@@ -143,7 +143,7 @@ export default function ChatTab({ studentId, setStudentId, nombre, setNombre }) 
           <button
             type="button"
             onClick={limpiarChat}
-            className="flex-1 flex items-center justify-center gap-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg py-2.5 text-sm font-semibold transition-colors"
+            className="flex-1 flex items-center justify-center gap-1.5 bg-stone-200 hover:bg-stone-300 text-stone-700 rounded-lg py-2.5 text-sm font-semibold transition-colors"
           >
             <Eraser size={15} />
             Limpiar chat
@@ -157,8 +157,8 @@ export default function ChatTab({ studentId, setStudentId, nombre, setNombre }) 
 function MessageBubble({ tipo, texto }) {
   const estilos = {
     user: 'bg-brand-600 text-white self-end',
-    bot: 'bg-slate-100 text-slate-800 self-start',
-    'feedback-error': 'bg-red-50 border-l-4 border-red-500 text-slate-800 self-start',
+    bot: 'bg-stone-100 text-stone-800 self-start',
+    'feedback-error': 'bg-red-50 border-l-4 border-red-500 text-stone-800 self-start',
   }
 
   return (

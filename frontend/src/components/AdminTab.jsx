@@ -157,10 +157,10 @@ export default function AdminTab({ sesion, onSesionExpirada }) {
   }
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col gap-6">
+    <div className="bg-white rounded-xl shadow-sm border border-stone-200 p-6 flex flex-col gap-6">
       <div className="flex items-center gap-2">
         <Settings className="text-brand-700" size={20} />
-        <h3 className="text-lg font-semibold text-slate-800">Panel admin</h3>
+        <h3 className="text-lg font-semibold text-stone-800">Panel admin</h3>
       </div>
 
       <SubNav secciones={SECCIONES} activa={seccionActiva} onChange={setSeccionActiva} />
@@ -168,33 +168,33 @@ export default function AdminTab({ sesion, onSesionExpirada }) {
       {seccionActiva === 'docentes' && (
         <>
           <section className="flex flex-col gap-3">
-            <h4 className="font-semibold text-slate-800">Crear docente / admin</h4>
+            <h4 className="font-semibold text-stone-800">Crear docente / admin</h4>
             <form onSubmit={crearDocente} className="flex flex-col gap-3 max-w-md">
               <div className="flex flex-col gap-1.5">
-                <label className="text-sm font-semibold text-slate-700">Usuario</label>
+                <label className="text-sm font-semibold text-stone-700">Usuario</label>
                 <input
                   type="text"
                   value={username}
                   onChange={(event) => setUsername(event.target.value)}
-                  className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+                  className="border-2 border-stone-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <label className="text-sm font-semibold text-slate-700">Contraseña</label>
+                <label className="text-sm font-semibold text-stone-700">Contraseña</label>
                 <input
                   type="password"
                   autoComplete="new-password"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
-                  className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+                  className="border-2 border-stone-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <label className="text-sm font-semibold text-slate-700">Rol</label>
+                <label className="text-sm font-semibold text-stone-700">Rol</label>
                 <select
                   value={role}
                   onChange={(event) => setRole(event.target.value)}
-                  className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+                  className="border-2 border-stone-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
                 >
                   <option value="docente">Docente</option>
                   <option value="admin">Admin</option>
@@ -210,24 +210,24 @@ export default function AdminTab({ sesion, onSesionExpirada }) {
           </section>
 
           <section>
-            <h4 className="font-semibold text-slate-800 mb-3">Cuentas existentes</h4>
+            <h4 className="font-semibold text-stone-800 mb-3">Cuentas existentes</h4>
             {docentesError && <p className="text-sm text-red-600">{docentesError}</p>}
             {!docentes && !docentesError && <Spinner label="Cargando..." />}
-            {docentes && docentes.length === 0 && <p className="text-sm text-slate-500">No hay cuentas creadas todavía.</p>}
+            {docentes && docentes.length === 0 && <p className="text-sm text-stone-500">No hay cuentas creadas todavía.</p>}
             {docentes && docentes.length > 0 && (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wide border-b border-slate-200">
+                    <tr className="text-left text-xs font-semibold text-stone-500 uppercase tracking-wide border-b border-stone-200">
                       <th className="px-3 py-2.5">Usuario</th>
                       <th className="px-3 py-2.5">Rol</th>
                       <th className="px-3 py-2.5">Estado</th>
                       <th className="px-3 py-2.5"></th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-stone-100">
                     {docentes.map((d) => (
-                      <tr key={d.id} className="hover:bg-slate-50 transition-colors">
+                      <tr key={d.id} className="hover:bg-stone-50 transition-colors">
                         <td className="px-3 py-2.5">{d.username}</td>
                         <td className="px-3 py-2.5">{d.role}</td>
                         <td className="px-3 py-2.5 flex items-center gap-1.5">
@@ -254,36 +254,36 @@ export default function AdminTab({ sesion, onSesionExpirada }) {
 
       {seccionActiva === 'llm' && (
         <section>
-          <h4 className="font-semibold text-slate-800 mb-3">Configuración de LLM</h4>
+          <h4 className="font-semibold text-stone-800 mb-3">Configuración de LLM</h4>
           <form onSubmit={guardarConfigLlm} className="flex flex-col gap-3 max-w-md">
             <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-semibold text-slate-700">Proveedor (ai_provider)</label>
+              <label className="text-sm font-semibold text-stone-700">Proveedor (ai_provider)</label>
               <input
                 type="text"
                 value={llm.ai_provider}
                 onChange={(event) => setLlm({ ...llm, ai_provider: event.target.value })}
-                className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+                className="border-2 border-stone-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-semibold text-slate-700">Modelo (ai_model)</label>
+              <label className="text-sm font-semibold text-stone-700">Modelo (ai_model)</label>
               <input
                 type="text"
                 value={llm.ai_model}
                 onChange={(event) => setLlm({ ...llm, ai_model: event.target.value })}
-                className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+                className="border-2 border-stone-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-semibold text-slate-700">Base URL (ai_base_url)</label>
+              <label className="text-sm font-semibold text-stone-700">Base URL (ai_base_url)</label>
               <input
                 type="text"
                 value={llm.ai_base_url}
                 onChange={(event) => setLlm({ ...llm, ai_base_url: event.target.value })}
-                className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+                className="border-2 border-stone-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
               />
             </div>
-            <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
+            <label className="flex items-center gap-2 text-sm font-semibold text-stone-700">
               <input
                 type="checkbox"
                 checked={llm.ai_enabled}
@@ -292,18 +292,18 @@ export default function AdminTab({ sesion, onSesionExpirada }) {
               IA habilitada
             </label>
             <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-semibold text-slate-700">API keys actuales (enmascaradas)</label>
-              <p className="text-sm text-slate-500">{llmKeys}</p>
+              <label className="text-sm font-semibold text-stone-700">API keys actuales (enmascaradas)</label>
+              <p className="text-sm text-stone-500">{llmKeys}</p>
             </div>
             <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-semibold text-slate-700">Nueva API key (opcional)</label>
+              <label className="text-sm font-semibold text-stone-700">Nueva API key (opcional)</label>
               <input
                 type="password"
                 autoComplete="off"
                 value={apiKey}
                 onChange={(event) => setApiKey(event.target.value)}
                 placeholder="Dejar vacío para no cambiarla"
-                className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
+                className="border-2 border-stone-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500"
               />
             </div>
             <button type="submit" className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold">

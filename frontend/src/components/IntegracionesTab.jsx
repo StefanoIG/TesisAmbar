@@ -23,10 +23,10 @@ export default function IntegracionesTab({ studentId, nombre, sesion, onSesionEx
   const [seccionActiva, setSeccionActiva] = useState('kahoot')
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col gap-5">
+    <div className="bg-white rounded-xl shadow-sm border border-stone-200 p-6 flex flex-col gap-5">
       <div>
-        <h3 className="text-lg font-semibold text-slate-800">Integraciones</h3>
-        <p className="text-sm text-slate-500 mt-1">
+        <h3 className="text-lg font-semibold text-stone-800">Integraciones</h3>
+        <p className="text-sm text-stone-500 mt-1">
           Kahoot y Quizizz envían los resultados de cada quiz a su propio webhook. Pegá el token de
           integración de la plataforma y probá la conexión enviando un resultado.
         </p>
@@ -37,7 +37,7 @@ export default function IntegracionesTab({ studentId, nombre, sesion, onSesionEx
       {seccionActiva !== 'carga-masiva' && (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-1.5">
-            <label className="text-sm font-semibold text-slate-700">Token de integración</label>
+            <label className="text-sm font-semibold text-stone-700">Token de integración</label>
             <InfoTooltip texto="Es un secreto que configura el administrador del servidor (variable de entorno del backend). Pedíselo al equipo técnico — no se genera automáticamente desde esta pantalla." />
           </div>
           <input
@@ -46,7 +46,7 @@ export default function IntegracionesTab({ studentId, nombre, sesion, onSesionEx
             value={token}
             onChange={(event) => setToken(event.target.value)}
             placeholder="Token de la plataforma"
-            className="border-2 border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500 max-w-md"
+            className="border-2 border-stone-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-500 max-w-md"
           />
         </div>
       )}
@@ -67,22 +67,31 @@ export default function IntegracionesTab({ studentId, nombre, sesion, onSesionEx
         sesion ? (
           <CargaArchivoCard sesion={sesion} onSesionExpirada={onSesionExpirada} />
         ) : (
-          <p className="text-sm text-slate-500">Necesitás iniciar sesión para usar la carga masiva.</p>
+          <p className="text-sm text-stone-500">Necesitás iniciar sesión para usar la carga masiva.</p>
         )
       )}
     </div>
   )
 }
 
+function Campo({ label, children }) {
+  return (
+    <label className="flex flex-col gap-1">
+      <span className="text-xs font-medium text-stone-500">{label}</span>
+      {children}
+    </label>
+  )
+}
+
 function ResultadoIntegracion({ estado, resultado }) {
   if (estado === 'idle') {
-    return <p className="text-sm text-slate-400 min-h-14 flex items-center">Sin resultados todavía.</p>
+    return <p className="text-sm text-stone-400 min-h-14 flex items-center">Sin resultados todavía.</p>
   }
 
   if (estado === 'cargando') {
     return (
-      <div className="min-h-14 flex items-center gap-2 text-sm text-slate-500">
-        <div className="w-4 h-4 border-2 border-slate-200 border-t-brand-500 rounded-full animate-spin" />
+      <div className="min-h-14 flex items-center gap-2 text-sm text-stone-500">
+        <div className="w-4 h-4 border-2 border-stone-200 border-t-brand-500 rounded-full animate-spin" />
         Enviando...
       </div>
     )
@@ -90,7 +99,7 @@ function ResultadoIntegracion({ estado, resultado }) {
 
   if (estado === 'error') {
     return (
-      <div className="min-h-14 flex items-start gap-2 bg-red-50 border-l-4 border-red-500 rounded-lg p-3 text-sm text-slate-800">
+      <div className="min-h-14 flex items-start gap-2 bg-red-50 border-l-4 border-red-500 rounded-lg p-3 text-sm text-stone-800">
         <XCircle size={16} className="text-red-500 shrink-0 mt-0.5" />
         {resultado}
       </div>
@@ -98,16 +107,16 @@ function ResultadoIntegracion({ estado, resultado }) {
   }
 
   return (
-    <div className="min-h-14 flex flex-col gap-2 bg-green-50 border-l-4 border-green-500 rounded-lg p-3 text-sm text-slate-800">
+    <div className="min-h-14 flex flex-col gap-2 bg-green-50 border-l-4 border-green-500 rounded-lg p-3 text-sm text-stone-800">
       <div className="flex items-start gap-2">
         <CheckCircle2 size={16} className="text-green-600 shrink-0 mt-0.5" />
         <span>{resultado.mensaje}</span>
       </div>
-      <div className="flex items-start gap-2 text-slate-600">
+      <div className="flex items-start gap-2 text-stone-600">
         <Lightbulb size={14} className="text-amber-500 shrink-0 mt-0.5" />
         <span>{resultado.recomendacion}</span>
       </div>
-      <p className="text-xs text-slate-500">
+      <p className="text-xs text-stone-500">
         {resultado.materia || 'N/A'} {resultado.tema ? `· ${resultado.tema}` : ''}
       </p>
     </div>
@@ -156,17 +165,29 @@ function KahootCard({ studentId, nombre, token }) {
   }
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col gap-2.5">
-      <h5 className="flex items-center gap-2 font-semibold text-slate-800">
+    <div className="bg-white border border-stone-200 rounded-xl p-3.5 flex flex-col gap-2.5">
+      <h5 className="flex items-center gap-2 font-semibold text-stone-800">
         <Gamepad2 size={17} className="text-brand-600" />
         Kahoot
       </h5>
       <div className="grid grid-cols-2 gap-2">
-        <input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} placeholder="Score" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
-        <input type="number" min="0" value={tiempo} onChange={(e) => setTiempo(e.target.value)} placeholder="Tiempo (seg)" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
-        <input type="number" min="0" value={correctas} onChange={(e) => setCorrectas(e.target.value)} placeholder="Correctas" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
-        <input type="number" min="0" value={incorrectas} onChange={(e) => setIncorrectas(e.target.value)} placeholder="Incorrectas" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
-        <textarea value={errores} onChange={(e) => setErrores(e.target.value)} placeholder="Errores (coma separada)" className="col-span-2 border border-slate-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
+        <Campo label="Puntaje (0-100)">
+          <input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+        </Campo>
+        <Campo label="Tiempo (segundos)">
+          <input type="number" min="0" value={tiempo} onChange={(e) => setTiempo(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+        </Campo>
+        <Campo label="Respuestas correctas">
+          <input type="number" min="0" value={correctas} onChange={(e) => setCorrectas(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+        </Campo>
+        <Campo label="Respuestas incorrectas">
+          <input type="number" min="0" value={incorrectas} onChange={(e) => setIncorrectas(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+        </Campo>
+        <div className="col-span-2">
+          <Campo label="Errores detectados (separados por coma)">
+            <textarea value={errores} onChange={(e) => setErrores(e.target.value)} className="w-full border border-stone-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
+          </Campo>
+        </div>
       </div>
       <button onClick={probarKahoot} className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold transition-colors">
         Probar conexión con Kahoot
@@ -223,17 +244,29 @@ function QuizizzCard({ studentId, nombre, token }) {
   }
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col gap-2.5">
-      <h5 className="flex items-center gap-2 font-semibold text-slate-800">
+    <div className="bg-white border border-stone-200 rounded-xl p-3.5 flex flex-col gap-2.5">
+      <h5 className="flex items-center gap-2 font-semibold text-stone-800">
         <Puzzle size={17} className="text-brand-600" />
         Quizizz
       </h5>
       <div className="grid grid-cols-2 gap-2">
-        <input type="text" value={quizId} onChange={(e) => setQuizId(e.target.value)} placeholder="Quiz ID" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
-        <input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} placeholder="Score" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
-        <input type="number" min="0" value={tiempo} onChange={(e) => setTiempo(e.target.value)} placeholder="Tiempo (seg)" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
-        <input type="text" value={tema} onChange={(e) => setTema(e.target.value)} placeholder="Tema" className="border border-slate-200 rounded-lg px-2.5 py-2 text-sm" />
-        <textarea value={errores} onChange={(e) => setErrores(e.target.value)} placeholder="Errores (coma separada)" className="col-span-2 border border-slate-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
+        <Campo label="Quiz ID">
+          <input type="text" value={quizId} onChange={(e) => setQuizId(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+        </Campo>
+        <Campo label="Puntaje (0-100)">
+          <input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+        </Campo>
+        <Campo label="Tiempo (segundos)">
+          <input type="number" min="0" value={tiempo} onChange={(e) => setTiempo(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+        </Campo>
+        <Campo label="Tema">
+          <input type="text" value={tema} onChange={(e) => setTema(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+        </Campo>
+        <div className="col-span-2">
+          <Campo label="Errores detectados (separados por coma)">
+            <textarea value={errores} onChange={(e) => setErrores(e.target.value)} className="w-full border border-stone-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
+          </Campo>
+        </div>
       </div>
       <button onClick={probarQuizizz} className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold transition-colors">
         Probar conexión con Quizizz
@@ -282,12 +315,12 @@ function CargaArchivoCard({ sesion, onSesionExpirada }) {
   }
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col gap-2.5 max-w-xl">
-      <h5 className="font-semibold text-slate-800 flex items-center gap-2">
+    <div className="bg-white border border-stone-200 rounded-xl p-3.5 flex flex-col gap-2.5 max-w-xl">
+      <h5 className="font-semibold text-stone-800 flex items-center gap-2">
         <Upload size={17} className="text-brand-700" />
         Carga masiva de archivo
       </h5>
-      <p className="text-sm text-slate-500">
+      <p className="text-sm text-stone-500">
         Subí un Excel/CSV con resultados (columnas: student_id, materia, tema, puntaje, y opcionalmente nombre,
         tiempo_respuesta, errores).{' '}
         <a href="/plantilla_carga_resultados.xlsx" download className="text-brand-700 underline inline-flex items-center gap-1">
@@ -299,7 +332,7 @@ function CargaArchivoCard({ sesion, onSesionExpirada }) {
       <button onClick={cargarArchivo} className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold">
         Cargar archivo
       </button>
-      <div className="bg-white border border-dashed border-slate-200 rounded-lg p-2.5 text-sm text-slate-600 min-h-14">
+      <div className="bg-white border border-dashed border-stone-200 rounded-lg p-2.5 text-sm text-stone-600 min-h-14">
         {resultado}
         {errores.length > 0 && (
           <ul className="mt-2 list-disc list-inside">

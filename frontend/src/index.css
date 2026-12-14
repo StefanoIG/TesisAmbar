@@ -3,5 +3,5 @@
 @tailwind utilities;
 
 body {
-  @apply bg-slate-50 min-h-screen;
+  @apply bg-stone-100 min-h-screen;
 }
