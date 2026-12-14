@@ -18,7 +18,8 @@ class StudentProfile(Base):
     racha_dias = Column(Integer, default=0)
     ultima_interaccion = Column(DateTime, default=datetime.utcnow)
     fecha_creacion = Column(DateTime, default=datetime.utcnow)
-    
+    device_key_hash = Column(String, nullable=True)  # hash de la device key que "reclamó" este student_id
+
     # Relaciones
     intentos = relationship("AttemptHistory", back_populates="estudiante")
     logros = relationship("Achievement", back_populates="estudiante")
@@ -172,3 +173,14 @@ def migrate_attempt_history(metadata, connection, **kwargs):
     for index in AttemptHistory.__table__.indexes:
         if index.name == "ix_attempt_history_external_event_id":
             index.create(bind=connection, checkfirst=True)
+
+
+@event.listens_for(Base.metadata, "before_create")
+def migrate_student_profile(metadata, connection, **kwargs):
+    """Add device_key_hash when create_all opens a database created before this column existed."""
+    inspector = inspect(connection)
+    if "student_profiles" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("student_profiles")}
+    if "device_key_hash" not in columns:
+        connection.execute(text("ALTER TABLE student_profiles ADD COLUMN device_key_hash VARCHAR"))

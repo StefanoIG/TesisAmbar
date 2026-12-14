@@ -13,7 +13,7 @@ from typing import Optional
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from models import AccountUser, IntegrationToken, UserSession
+from models import AccountUser, IntegrationToken, StudentProfile, UserSession
 
 logger = logging.getLogger("auth")
 
@@ -122,6 +122,36 @@ def login(db: Session, username: str, password: str) -> Optional[AccountUser]:
     if not verify_password(password, user.password_hash, user.password_salt):
         return None
     return user
+
+
+def generar_device_key() -> str:
+    """Secreto opaco que el navegador guarda (localStorage) para 'reclamar' un student_id."""
+    return secrets.token_urlsafe(24)
+
+
+def verificar_o_reclamar_device_key(
+    estudiante: StudentProfile, device_key_provisto: Optional[str]
+) -> tuple[bool, str]:
+    """
+    Si `estudiante` todavía no tiene device key (nadie la reclamó), la reclama ahora:
+    usa `device_key_provisto` si vino, o genera una nueva, y guarda su hash. Devuelve
+    (True, device_key_usada).
+    Si ya tiene una, compara el hash de `device_key_provisto` contra el guardado
+    (hmac.compare_digest). Coincide -> (True, device_key_provisto); si no (o no vino
+    ninguna) -> (False, "").
+    No hace db.commit(): el caller decide cuándo conviene comitear.
+    """
+    if estudiante.device_key_hash is None:
+        device_key_usada = device_key_provisto or generar_device_key()
+        estudiante.device_key_hash = _hash_token(device_key_usada)
+        return True, device_key_usada
+
+    if device_key_provisto and hmac.compare_digest(
+        _hash_token(device_key_provisto), estudiante.device_key_hash
+    ):
+        return True, device_key_provisto
+
+    return False, ""
 
 
 def seed_admin_if_needed(db: Session) -> None:

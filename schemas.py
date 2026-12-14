@@ -19,6 +19,7 @@ class StudentAttemptRequest(BaseModel):
     materia: Optional[str] = Field(None, min_length=1)
     external_event_id: Optional[str] = Field(None, min_length=1)
     fecha: Optional[datetime] = Field(None, description="Fecha del intento (carga manual de datos históricos). Si se omite, se usa la fecha actual.")
+    device_key: Optional[str] = Field(None, min_length=1, description="Secreto opaco guardado por el navegador para 'reclamar' el student_id")
 
     class Config:
         json_schema_extra = {
@@ -134,6 +135,7 @@ class ChatMessageRequest(BaseModel):
     student_id: str = Field(..., example="A01")
     mensaje: str = Field(..., min_length=1, example="¿Qué debo repasar de Matemática?")
     nombre: Optional[str] = Field(None, example="Juan Pérez")
+    device_key: Optional[str] = Field(None, min_length=1, description="Secreto opaco guardado por el navegador para 'reclamar' el student_id")
 
 
 class ChatMessageResponse(BaseModel):
@@ -143,6 +145,7 @@ class ChatMessageResponse(BaseModel):
     fuente: str
     historial_usado: int
     contexto: Optional[str] = None
+    device_key: Optional[str] = None
 
 
 class KahootWebhookRequest(BaseModel):
@@ -182,6 +185,7 @@ class FeedbackResponse(BaseModel):
     puntos_obtenidos: int
     insignias_desbloqueadas: Optional[List[str]] = None
     fuente: str = "reglas"  # "reglas" o "ia", según qué generó el feedback
+    device_key: Optional[str] = None
 
     class Config:
         json_schema_extra = {

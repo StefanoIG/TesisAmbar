@@ -117,7 +117,25 @@ def inicio_estudiante(student_id: str = Query(...), nombre: str = Query(None), d
 
 @app.post("/estudiante/intento", response_model=FeedbackResponse)
 def procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_db)):
-    """Process once per optional external event, including concurrent retries."""
+    """
+    Ruta pública real. `enforce_device_key` queda fijo en True acá adentro, en vez de ser
+    un parámetro de esta función: FastAPI inspecciona la firma de cualquier función con
+    decorador @app.*, y cualquier parámetro que no sea Depends/Body/path se vuelve un
+    query param público (POST /estudiante/intento?enforce_device_key=false lo apagaría).
+    """
+    return _procesar_intento_con_idempotencia(request, db, enforce_device_key=True)
+
+
+def _procesar_intento_con_idempotencia(
+    request: StudentAttemptRequest, db: Session, *, enforce_device_key: bool
+) -> FeedbackResponse:
+    """
+    Process once per optional external event, including concurrent retries.
+    `enforce_device_key=True` es solo para la ruta pública (arriba) y el endpoint legacy
+    /chatbot. Los webhooks/carga masiva/test-kahoot llaman esta función directo con
+    enforce_device_key=False: ya están autenticados por otro mecanismo (X-Role-Token o
+    sesión docente/admin) y representan a la institución, no a un visitante anónimo.
+    """
     from sqlalchemy.exc import IntegrityError
 
     def existing_feedback():
@@ -142,7 +160,39 @@ def procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_d
         response = existing_feedback()
         if response is not None:
             return response
-        return _procesar_intento(request, db)
+
+        device_key_resultante = None
+        if enforce_device_key:
+            estudiante = db.query(StudentProfile).filter(
+                StudentProfile.student_id == request.student_id
+            ).first()
+            if estudiante:
+                autorizado, device_key_resultante = auth.verificar_o_reclamar_device_key(
+                    estudiante, request.device_key
+                )
+                if not autorizado:
+                    db.commit()  # por si alcanzó a reclamar algo (no debería, ya tenía hash)
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Este ID de estudiante ya está en uso desde otro dispositivo.",
+                    )
+                db.commit()
+
+        respuesta = _procesar_intento(request, db)
+
+        if enforce_device_key:
+            if device_key_resultante is None:
+                # No existía antes: _procesar_intento lo acaba de crear, reclamarlo ahora.
+                estudiante_nuevo = db.query(StudentProfile).filter(
+                    StudentProfile.student_id == request.student_id
+                ).first()
+                _, device_key_resultante = auth.verificar_o_reclamar_device_key(
+                    estudiante_nuevo, request.device_key
+                )
+                db.commit()
+            respuesta.device_key = device_key_resultante
+
+        return respuesta
     except IntegrityError:
         db.rollback()
         response = existing_feedback()
@@ -766,9 +816,10 @@ def actualizar_config_llm(request: LlmConfigUpdateRequest, db: Session = Depends
 @app.post("/chatbot")
 def chatbot_legacy(request: StudentAttemptRequest, db: Session = Depends(get_db)):
     """
-    Endpoint legacy para compatibilidad con frontend antiguo
+    Endpoint legacy para compatibilidad con frontend antiguo. Sin dependencies=[...]:
+    es tan público y anónimo como /estudiante/intento, así que lleva la misma protección.
     """
-    return procesar_intento(request, db)
+    return _procesar_intento_con_idempotencia(request, db, enforce_device_key=True)
 
 
 @app.post("/chatbot/mensaje", response_model=ChatMessageResponse)
@@ -786,6 +837,17 @@ def chatbot_mensaje(request: ChatMessageRequest, db: Session = Depends(get_db)):
         db.add(estudiante)
         db.commit()
         db.refresh(estudiante)
+
+    autorizado, device_key_resultante = auth.verificar_o_reclamar_device_key(
+        estudiante, request.device_key
+    )
+    if not autorizado:
+        db.commit()  # por si alcanzó a reclamar algo (no debería, ya tenía hash)
+        raise HTTPException(
+            status_code=403,
+            detail="Este ID de estudiante ya está en uso desde otro dispositivo.",
+        )
+    db.commit()
 
     db.add(AgentMessage(
         student_id=request.student_id,
@@ -841,6 +903,7 @@ def chatbot_mensaje(request: ChatMessageRequest, db: Session = Depends(get_db)):
         fuente=respuesta["fuente"],
         historial_usado=len(historial),
         contexto=contexto_estudiante,
+        device_key=device_key_resultante,
     )
 
 
@@ -867,7 +930,7 @@ def _procesar_intento_webhook(
         errores=errors,
         tema=tema_completo,
     )
-    return procesar_intento(intento, db)
+    return _procesar_intento_con_idempotencia(intento, db, enforce_device_key=False)
 
 
 @app.post("/integraciones/kahoot/webhook", dependencies=[Depends(require_integracion)])
@@ -941,8 +1004,8 @@ def procesar_classcraft(
         puntaje=float(score),
         tema=topic
     )
-    
-    feedback = procesar_intento(request, db)
+
+    feedback = _procesar_intento_con_idempotencia(request, db, enforce_device_key=False)
     
     return {
         **feedback.model_dump(),
@@ -1068,9 +1131,10 @@ def carga_manual_upload(archivo: UploadFile = File(...), db: Session = Depends(g
                 external_event_id=str(external_event_id).strip(),
                 fecha=fecha,
             )
-            # Reusa procesar_intento (y no _procesar_intento directo) para heredar el
-            # mismo dedupe por external_event_id que ya usa /estudiante/intento.
-            procesar_intento(intento, db)
+            # Reusa _procesar_intento_con_idempotencia (y no _procesar_intento directo) para
+            # heredar el mismo dedupe por external_event_id que ya usa /estudiante/intento.
+            # enforce_device_key=False: ya está detrás de require_docente (sesión real).
+            _procesar_intento_con_idempotencia(intento, db, enforce_device_key=False)
             exitosas += 1
         except HTTPException as exc:
             errores_reporte.append({"fila": indice, "motivo": str(exc.detail)})
@@ -1144,7 +1208,7 @@ def test_kahoot_simulado(db: Session = Depends(get_db)):
             puntaje=float(datos["score"]),
             tema=datos["topic"]
         )
-        feedback = procesar_intento(request, db)
+        feedback = _procesar_intento_con_idempotencia(request, db, enforce_device_key=False)
         resultados.append({
             "estudiante": datos["student_id"],
             "feedback": feedback.model_dump(),

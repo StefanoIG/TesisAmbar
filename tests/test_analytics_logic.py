@@ -40,9 +40,12 @@ class AnalyticsLogicTests(unittest.TestCase):
         self.engine.dispose()
 
     def attempt(self, score, **kwargs):
-        return main.procesar_intento(StudentAttemptRequest(
+        # enforce_device_key=False: estos tests ejercitan la lógica de análisis/puntos/
+        # idempotencia (igual que un caller interno tipo webhook), no la protección de
+        # device key, que tiene su propia suite en test_device_key.py.
+        return main._procesar_intento_con_idempotencia(StudentAttemptRequest(
             student_id="S1", puntaje=score, **kwargs
-        ), self.db)
+        ), self.db, enforce_device_key=False)
 
     def test_current_attempt_is_flushed_before_analysis(self):
         self.attempt(50, materia="Math")

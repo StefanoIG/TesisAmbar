@@ -109,7 +109,9 @@ class AuthenticationTests(unittest.TestCase):
             mensaje="test", recomendacion="test", nivel="mantener", puntos_obtenidos=0
         )
         for path in ("/integraciones/kahoot/webhook", "/integraciones/quizizz/webhook"):
-            with self.subTest(path=path), patch.object(main, "procesar_intento", return_value=feedback) as process:
+            with self.subTest(path=path), patch.object(
+                main, "_procesar_intento_con_idempotencia", return_value=feedback
+            ) as process:
                 payload = {"student_id": "test-student", "score": 80}
                 for headers in ({}, {"X-Role-Token": "not-a-real-token"}):
                     self.assertEqual(self.client.post(path, json=payload, headers=headers).status_code, 401)
@@ -124,7 +126,7 @@ class AuthenticationTests(unittest.TestCase):
         feedback = FeedbackResponse(
             mensaje="test", recomendacion="test", nivel="mantener", puntos_obtenidos=0
         )
-        with patch.object(main, "procesar_intento", return_value=feedback) as process:
+        with patch.object(main, "_procesar_intento_con_idempotencia", return_value=feedback) as process:
             params = {"student_id": "test-student", "score": 80, "topic": "tema"}
             self.assertEqual(
                 self.client.post("/integraciones/classcraft/resultado", params=params).status_code, 401
