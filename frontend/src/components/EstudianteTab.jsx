@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Trophy, Lightbulb, Send, Eraser } from 'lucide-react'
-import { API_BASE } from '../api.js'
+import { API_BASE, obtenerDeviceKey, guardarDeviceKey } from '../api.js'
 import StatTile from './StatTile.jsx'
 
 const MATERIAS = [
@@ -105,14 +105,25 @@ export default function EstudianteTab({ studentId, setStudentId, nombre, setNomb
           tiempo_respuesta: tiempo ? parseFloat(tiempo) : null,
           errores: errores.length > 0 ? errores : null,
           tema: temaFinal() || null,
+          device_key: obtenerDeviceKey(id),
         }),
       })
 
       if (!response.ok) {
+        if (response.status === 403) {
+          const detalle = await response.json().catch(() => null)
+          throw new Error(
+            detalle?.detail ||
+              'Este ID de estudiante ya está en uso desde otro dispositivo o navegador. Si es tuyo, usalo desde donde lo registraste la primera vez. Si no, probá con otro ID.'
+          )
+        }
         throw new Error(`Error: ${response.status}`)
       }
 
       const data = await response.json()
+      if (data.device_key) {
+        guardarDeviceKey(id, data.device_key)
+      }
       setFeedback(data)
       await actualizarEstadisticas(id)
       limpiar()

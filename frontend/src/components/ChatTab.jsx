@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Send, Eraser, X } from 'lucide-react'
-import { API_BASE } from '../api.js'
+import { API_BASE, obtenerDeviceKey, guardarDeviceKey } from '../api.js'
 import Spinner from './Spinner.jsx'
 
 const SUGERENCIAS = [
@@ -37,22 +37,35 @@ export default function ChatTab({ studentId, setStudentId, nombre, setNombre }) 
     setInput('')
     setCargando(true)
 
+    const id = studentId.trim() || 'A01'
+
     try {
       const response = await fetch(`${API_BASE}/chatbot/mensaje`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          student_id: studentId.trim() || 'A01',
+          student_id: id,
           nombre: nombre.trim() || null,
           mensaje,
+          device_key: obtenerDeviceKey(id),
         }),
       })
 
       if (!response.ok) {
+        if (response.status === 403) {
+          const detalle = await response.json().catch(() => null)
+          throw new Error(
+            detalle?.detail ||
+              'Este ID de estudiante ya está en uso desde otro dispositivo o navegador. Si es tuyo, usalo desde donde lo registraste la primera vez. Si no, probá con otro ID.'
+          )
+        }
         throw new Error(`Error: ${response.status}`)
       }
 
       const data = await response.json()
+      if (data.device_key) {
+        guardarDeviceKey(id, data.device_key)
+      }
       agregarMensaje(`Agente: ${data.respuesta} (${data.fuente || 'fuente desconocida'})`, 'bot')
     } catch (error) {
       agregarMensaje('Error: ' + error.message, 'feedback-error')

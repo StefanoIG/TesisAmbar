@@ -45,6 +45,32 @@ export function limpiarSesionGuardada() {
   }
 }
 
+const DEVICE_KEYS_STORAGE = 'deviceKeys'
+
+// Device key por student_id (no por sesión global — un mismo navegador puede
+// haber usado varios IDs de estudiante distintos a lo largo del tiempo).
+export function obtenerDeviceKey(studentId) {
+  try {
+    const raw = localStorage.getItem(DEVICE_KEYS_STORAGE)
+    const keys = raw ? JSON.parse(raw) : {}
+    return keys[studentId] || null
+  } catch (error) {
+    console.warn('No se pudo leer deviceKeys de localStorage:', error)
+    return null
+  }
+}
+
+export function guardarDeviceKey(studentId, key) {
+  try {
+    const raw = localStorage.getItem(DEVICE_KEYS_STORAGE)
+    const keys = raw ? JSON.parse(raw) : {}
+    keys[studentId] = key
+    localStorage.setItem(DEVICE_KEYS_STORAGE, JSON.stringify(keys))
+  } catch (error) {
+    console.warn('No se pudo guardar deviceKeys en localStorage:', error)
+  }
+}
+
 // fetch autenticado con el token de sesión; si el backend devuelve 401,
 // llama a onSesionExpirada (provisto por el caller) para cerrar la sesión local.
 export async function fetchConSesion(url, options = {}, token, onSesionExpirada) {
