@@ -22,7 +22,7 @@ import auth
 import main
 from ai_engine import AIFeedbackEngine
 from database import Base, get_db
-from models import AccountUser, UserSession
+from models import AccountUser, IntegrationToken, UserSession
 from schemas import FeedbackResponse
 
 
@@ -50,17 +50,17 @@ class AuthenticationTests(unittest.TestCase):
         cls.engine.dispose()
 
     def setUp(self):
-        env = patch.dict(os.environ, {
-            "INTEGRACION_API_TOKEN": "test-service-secret",
-        })
-        env.start()
-        self.addCleanup(env.stop)
         self.addCleanup(self._limpiar_cuentas)
+        with self.factory() as session:
+            self.service_token = auth.create_integration_token(
+                session, "test-service", ttl_horas=1, creado_por="admin-seed"
+            )
 
     def _limpiar_cuentas(self):
         with self.factory() as session:
             session.query(UserSession).delete()
             session.query(AccountUser).delete()
+            session.query(IntegrationToken).delete()
             session.commit()
 
     def _crear_cuenta_docente(self, username="profe-test", password="clave-test", role="docente"):
@@ -82,7 +82,7 @@ class AuthenticationTests(unittest.TestCase):
     def test_teacher_wrong_or_foreign_token(self):
         for headers in (
             {"Authorization": "Bearer not-a-real-token"},
-            {"X-Role-Token": "test-service-secret"},  # el token de integración no sirve para docente
+            {"X-Role-Token": self.service_token},  # el token de integración no sirve para docente
         ):
             with self.subTest(headers=headers):
                 self.assertEqual(self.client.get(
@@ -111,11 +111,11 @@ class AuthenticationTests(unittest.TestCase):
         for path in ("/integraciones/kahoot/webhook", "/integraciones/quizizz/webhook"):
             with self.subTest(path=path), patch.object(main, "procesar_intento", return_value=feedback) as process:
                 payload = {"student_id": "test-student", "score": 80}
-                for headers in ({}, {"X-Role-Token": "test-teacher-secret"}):
+                for headers in ({}, {"X-Role-Token": "not-a-real-token"}):
                     self.assertEqual(self.client.post(path, json=payload, headers=headers).status_code, 401)
                 process.assert_not_called()
                 response = self.client.post(
-                    path, json=payload, headers={"X-Role-Token": "test-service-secret"}
+                    path, json=payload, headers={"X-Role-Token": self.service_token}
                 )
                 self.assertEqual(response.status_code, 200)
                 process.assert_called_once()
@@ -132,10 +132,97 @@ class AuthenticationTests(unittest.TestCase):
             process.assert_not_called()
             response = self.client.post(
                 "/integraciones/classcraft/resultado", params=params,
-                headers={"X-Role-Token": "test-service-secret"},
+                headers={"X-Role-Token": self.service_token},
             )
             self.assertEqual(response.status_code, 200)
             process.assert_called_once()
+
+    def test_revoked_integration_token_stops_working(self):
+        with self.factory() as session:
+            token_valor = auth.create_integration_token(session, "temp", ttl_horas=1, creado_por="admin-seed")
+            registro = session.query(IntegrationToken).filter(
+                IntegrationToken.token_hash == auth._hash_token(token_valor)
+            ).first()
+            self.assertTrue(auth.revoke_integration_token(session, registro.id))
+
+        response = self.client.post(
+            "/integraciones/classcraft/resultado",
+            params={"student_id": "test-student", "score": 80, "topic": "tema"},
+            headers={"X-Role-Token": token_valor},
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_expired_integration_token_stops_working(self):
+        with self.factory() as session:
+            token_valor = auth.create_integration_token(session, "temp", ttl_horas=-1, creado_por="admin-seed")
+
+        response = self.client.post(
+            "/integraciones/classcraft/resultado",
+            params={"student_id": "test-student", "score": 80, "topic": "tema"},
+            headers={"X-Role-Token": token_valor},
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_integration_tokens_admin_requires_admin_role(self):
+        for path, method in (
+            ("/admin/integraciones/tokens", "post"),
+            ("/admin/integraciones/tokens", "get"),
+            ("/admin/integraciones/tokens/1", "patch"),
+        ):
+            with self.subTest(path=path, method=method):
+                call = getattr(self.client, method)
+                kwargs = {"json": {"label": "x", "ttl_horas": 1}} if method in ("post", "patch") else {}
+                self.assertEqual(call(path, **kwargs).status_code, 401)
+
+        docente_token = self._crear_cuenta_docente(role="docente")
+        headers = {"Authorization": f"Bearer {docente_token}"}
+        self.assertEqual(
+            self.client.post(
+                "/admin/integraciones/tokens", json={"label": "x", "ttl_horas": 1}, headers=headers
+            ).status_code, 403
+        )
+        self.assertEqual(self.client.get("/admin/integraciones/tokens", headers=headers).status_code, 403)
+        self.assertEqual(
+            self.client.patch(
+                "/admin/integraciones/tokens/1", json={"revocado": True}, headers=headers
+            ).status_code, 403
+        )
+
+    def test_integration_tokens_crud_as_admin(self):
+        admin_token = self._crear_cuenta_docente(username="admin-tokens", role="admin")
+        headers = {"Authorization": f"Bearer {admin_token}"}
+
+        creado = self.client.post(
+            "/admin/integraciones/tokens", json={"label": "Kahoot", "ttl_horas": 1}, headers=headers
+        )
+        self.assertEqual(creado.status_code, 200)
+        body = creado.json()
+        self.assertIn("token", body)
+        token_id = body["id"]
+
+        listado = self.client.get("/admin/integraciones/tokens", headers=headers)
+        self.assertEqual(listado.status_code, 200)
+        encontrado = next(t for t in listado.json() if t["id"] == token_id)
+        self.assertNotIn("token", encontrado)
+        self.assertFalse(encontrado["revocado"])
+        self.assertFalse(encontrado["expirado"])
+
+        revocado = self.client.patch(
+            f"/admin/integraciones/tokens/{token_id}", json={"revocado": True}, headers=headers
+        )
+        self.assertEqual(revocado.status_code, 200)
+
+        not_found = self.client.patch(
+            "/admin/integraciones/tokens/999999", json={"revocado": True}, headers=headers
+        )
+        self.assertEqual(not_found.status_code, 404)
+
+        webhook_response = self.client.post(
+            "/integraciones/classcraft/resultado",
+            params={"student_id": "test-student", "score": 80, "topic": "tema"},
+            headers={"X-Role-Token": body["token"]},
+        )
+        self.assertEqual(webhook_response.status_code, 401)
 
     def test_test_kahoot_requires_docente_session(self):
         self.assertEqual(self.client.post("/integraciones/test-kahoot").status_code, 401)

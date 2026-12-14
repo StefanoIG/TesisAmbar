@@ -10,7 +10,7 @@ import json
 
 import auth
 from database import SessionLocal, get_db, init_db, get_db_info
-from models import AccountUser, AppConfig, StudentProfile, AttemptHistory, Achievement, DailyStreak, AgentMessage
+from models import AccountUser, AppConfig, IntegrationToken, StudentProfile, AttemptHistory, Achievement, DailyStreak, AgentMessage
 from schemas import (
     StudentAttemptRequest, FeedbackResponse, StudentProgressResponse,
     StudentProfileResponse,
@@ -18,6 +18,8 @@ from schemas import (
     KahootWebhookRequest, QuizizzWebhookRequest,
     LoginRequest, LoginResponse, MeResponse,
     CrearDocenteRequest, DocenteResponse, ActualizarDocenteRequest,
+    CrearIntegrationTokenRequest, IntegrationTokenCreatedResponse,
+    IntegrationTokenResponse, ActualizarIntegrationTokenRequest,
     LlmConfigResponse, LlmConfigUpdateRequest,
 )
 from analytics import StudentAnalytics
@@ -449,26 +451,16 @@ def _resumen_individual(db: Session, student_id: str) -> Optional[dict]:
     }
 
 
-def _require_role_token(role: str):
-    import hmac
-
-    def validate_token(x_role_token: Optional[str] = Header(None)):
-        if not x_role_token:
-            raise HTTPException(status_code=401, detail="Invalid or missing role token")
-        expected = os.getenv(f"{role.upper()}_API_TOKEN", "")
-        other_role = "INTEGRACION" if role == "docente" else "DOCENTE"
-        other = os.getenv(f"{other_role}_API_TOKEN", "")
-        if not expected or (other and hmac.compare_digest(expected.encode(), other.encode())):
-            raise HTTPException(status_code=503, detail="Role token configuration unavailable")
-        if not x_role_token or not hmac.compare_digest(x_role_token.encode(), expected.encode()):
-            raise HTTPException(status_code=401, detail="Invalid or missing role token")
-        return role
-
-    return validate_token
-
-
-# El token de servicio por env var sigue igual para webhooks server-to-server.
-require_integracion = _require_role_token("integracion")
+def require_integracion(
+    x_role_token: Optional[str] = Header(None), db: Session = Depends(get_db)
+) -> IntegrationToken:
+    """Token de servicio emitido por el admin (BD, no env var) para webhooks server-to-server."""
+    if not x_role_token:
+        raise HTTPException(status_code=401, detail="Invalid or missing integration token")
+    token = auth.validate_integration_token(db, x_role_token)
+    if not token:
+        raise HTTPException(status_code=401, detail="Invalid, expired, or revoked integration token")
+    return token
 
 
 def _bearer_token(authorization: Optional[str] = Header(None)) -> str:
@@ -648,6 +640,59 @@ def actualizar_docente(
     db.commit()
     db.refresh(user)
     return user
+
+
+# ============ TOKENS DE INTEGRACIÓN (ADMIN) ============
+
+@app.post(
+    "/admin/integraciones/tokens",
+    response_model=IntegrationTokenCreatedResponse,
+    dependencies=[Depends(require_admin)],
+)
+def crear_integration_token(
+    request: CrearIntegrationTokenRequest,
+    admin: AccountUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Admin emite un token de servicio para webhooks de integración. El valor en texto
+    plano solo se devuelve en esta respuesta, nunca más se puede recuperar."""
+    token = auth.create_integration_token(db, request.label, request.ttl_horas, admin.username)
+    registro = db.query(IntegrationToken).filter(
+        IntegrationToken.token_hash == auth._hash_token(token)
+    ).first()
+    return IntegrationTokenCreatedResponse(
+        id=registro.id, label=registro.label, token=token, expira_en=registro.expira_en
+    )
+
+
+@app.get(
+    "/admin/integraciones/tokens",
+    response_model=list[IntegrationTokenResponse],
+    dependencies=[Depends(require_admin)],
+)
+def listar_integration_tokens(db: Session = Depends(get_db)):
+    """Admin lista todos los tokens de integración, sin el valor en texto plano."""
+    ahora = datetime.utcnow()
+    return [
+        IntegrationTokenResponse(
+            id=t.id, label=t.label, creado_en=t.creado_en, expira_en=t.expira_en,
+            revocado=t.revocado, expirado=t.expira_en < ahora,
+        )
+        for t in db.query(IntegrationToken).all()
+    ]
+
+
+@app.patch(
+    "/admin/integraciones/tokens/{token_id}",
+    dependencies=[Depends(require_admin)],
+)
+def actualizar_integration_token(
+    token_id: int, request: ActualizarIntegrationTokenRequest, db: Session = Depends(get_db)
+):
+    """Admin revoca un token de integración."""
+    if not auth.revoke_integration_token(db, token_id):
+        raise HTTPException(status_code=404, detail="Token not found")
+    return {"detail": "token revocado"}
 
 
 # ============ CONFIG DE IA (ADMIN) ============

@@ -129,6 +129,22 @@ class UserSession(Base):
         return f"<UserSession user_id={self.user_id}>"
 
 
+class IntegrationToken(Base):
+    """Token de servicio emitido por el admin para los webhooks de integración."""
+    __tablename__ = "integration_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    label = Column(String, nullable=False)
+    token_hash = Column(String, unique=True, index=True)
+    creado_en = Column(DateTime, default=datetime.utcnow)
+    expira_en = Column(DateTime, nullable=False)
+    revocado = Column(Boolean, default=False)
+    creado_por = Column(String, nullable=True)
+
+    def __repr__(self):
+        return f"<IntegrationToken {self.label}>"
+
+
 class AppConfig(Base):
     """Configuración clave-valor editable por un admin, sin necesitar redeploy."""
     __tablename__ = "app_config"

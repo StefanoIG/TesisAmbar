@@ -13,7 +13,7 @@ from typing import Optional
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from models import AccountUser, UserSession
+from models import AccountUser, IntegrationToken, UserSession
 
 logger = logging.getLogger("auth")
 
@@ -72,6 +72,46 @@ def validate_session(db: Session, token: str) -> Optional[AccountUser]:
 def invalidate_session(db: Session, token: str) -> None:
     db.query(UserSession).filter(UserSession.token_hash == _hash_token(token)).delete()
     db.commit()
+
+
+def create_integration_token(db: Session, label: str, ttl_horas: int, creado_por: str) -> str:
+    """Crea un token de servicio (webhooks de integración) y devuelve el texto plano (solo una vez)."""
+    token = secrets.token_urlsafe(32)
+    integration_token = IntegrationToken(
+        label=label,
+        token_hash=_hash_token(token),
+        expira_en=datetime.utcnow() + timedelta(hours=ttl_horas),
+        creado_por=creado_por,
+    )
+    db.add(integration_token)
+    db.commit()
+    return token
+
+
+def validate_integration_token(db: Session, token: str) -> Optional[IntegrationToken]:
+    """Devuelve el IntegrationToken si es válido, no está revocado y no expiró."""
+    if not token:
+        return None
+    integration_token = db.query(IntegrationToken).filter(
+        IntegrationToken.token_hash == _hash_token(token)
+    ).first()
+    if not integration_token:
+        return None
+    if integration_token.revocado:
+        return None
+    if integration_token.expira_en < datetime.utcnow():
+        return None
+    return integration_token
+
+
+def revoke_integration_token(db: Session, token_id: int) -> bool:
+    """Marca un token como revocado. Devuelve False si el id no existe."""
+    integration_token = db.query(IntegrationToken).filter(IntegrationToken.id == token_id).first()
+    if not integration_token:
+        return False
+    integration_token.revocado = True
+    db.commit()
+    return True
 
 
 def login(db: Session, username: str, password: str) -> Optional[AccountUser]:

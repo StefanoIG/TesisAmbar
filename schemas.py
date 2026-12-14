@@ -76,6 +76,38 @@ class ActualizarDocenteRequest(BaseModel):
     activo: bool
 
 
+class CrearIntegrationTokenRequest(BaseModel):
+    """Request de admin para emitir un token de servicio para webhooks de integración"""
+    label: str = Field(..., min_length=1)
+    ttl_horas: int = Field(..., gt=0)
+
+
+class IntegrationTokenCreatedResponse(BaseModel):
+    """Token recién creado: el valor en texto plano solo se devuelve acá, una única vez"""
+    id: int
+    label: str
+    token: str
+    expira_en: datetime
+
+
+class IntegrationTokenResponse(BaseModel):
+    """Token de integración listado, sin el valor en texto plano"""
+    id: int
+    label: str
+    creado_en: datetime
+    expira_en: datetime
+    revocado: bool
+    expirado: bool
+
+    class Config:
+        from_attributes = True
+
+
+class ActualizarIntegrationTokenRequest(BaseModel):
+    """Request de admin para revocar un token de integración"""
+    revocado: bool
+
+
 class LlmConfigResponse(BaseModel):
     """Config actual del motor de IA. Las API keys van enmascaradas, nunca en texto plano."""
     ai_enabled: bool
