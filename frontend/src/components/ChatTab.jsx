@@ -1,43 +1,71 @@
 import { useEffect, useRef, useState } from 'react'
-import { Send, Eraser, X } from 'lucide-react'
+import { Cpu, RotateCcw, Send, Sparkles, X } from 'lucide-react'
 import { API_BASE, fetchConSesion, mensajeDeError } from '../api.js'
 import Spinner from './Spinner.jsx'
-import { Button, Chip, Textarea } from './ui'
+import { Badge, Button, Chip, Textarea } from './ui'
 
-const SUGERENCIAS = [
-  'No entiendo las ecuaciones',
-  'Ayúdame con comprensión lectora',
-  'Explícame la célula',
-  'Qué debo repasar hoy',
-  'No entiendo JOIN',
+const SUGERENCIAS_INICIALES = [
+  '¿Cómo voy y qué debo estudiar?',
+  'Analiza mis errores',
+  'Explícame JOIN en SQL',
+  'Ponme un ejercicio práctico',
 ]
 
+const ACCIONES_SEGUIMIENTO = [
+  'Dame un ejemplo',
+  'Ponme un ejercicio',
+  'Dame una pista',
+  'Explícalo más fácil',
+]
+
+function saludoInicial(sesion) {
+  return {
+    tipo: 'bot',
+    texto: `Hola${sesion.nombre ? `, ${sesion.nombre.split(' ')[0]}` : ''}. Soy tu tutor educativo. Pregúntame qué tema quieres repasar o qué error no entiendes.`,
+    origen: null,
+  }
+}
+
 export default function ChatTab({ sesion, onSesionExpirada }) {
-  const [mensajes, setMensajes] = useState(() => [
-    {
-      tipo: 'bot',
-      texto: `Hola${sesion.nombre ? `, ${sesion.nombre.split(' ')[0]}` : ''}. Soy tu chatbot educativo. Pregúntame qué tema quieres repasar o qué error no entiendes.`,
-    },
-  ])
+  const [mensajes, setMensajes] = useState(() => [saludoInicial(sesion)])
   const [input, setInput] = useState('')
   const [cargando, setCargando] = useState(false)
+  const [confirmarLimpiar, setConfirmarLimpiar] = useState(false)
+  const [modoIa, setModoIa] = useState(null) // 'ia' | 'reglas' | null
   const chatBoxRef = useRef(null)
+
+  const tieneMensajesUsuario = mensajes.some((m) => m.tipo === 'user')
+
+  useEffect(() => {
+    let cancelado = false
+    fetch(`${API_BASE}/sistema/ia`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelado && data?.modo_actual) setModoIa(data.modo_actual)
+      })
+      .catch(() => {})
+    return () => {
+      cancelado = true
+    }
+  }, [])
 
   useEffect(() => {
     if (chatBoxRef.current) {
       chatBoxRef.current.scrollTop = chatBoxRef.current.scrollHeight
     }
-  }, [mensajes])
+  }, [mensajes, cargando])
 
-  function agregarMensaje(texto, tipo) {
-    setMensajes((prev) => [...prev, { tipo, texto }])
+  function agregarMensaje(texto, tipo, origen = null) {
+    setMensajes((prev) => [...prev, { tipo, texto, origen }])
   }
 
   async function enviarChat(mensajeForzado) {
+    if (cargando) return
     const mensaje = (mensajeForzado ?? input).trim()
     if (!mensaje) return
 
-    agregarMensaje(`Tú: ${mensaje}`, 'user')
+    setConfirmarLimpiar(false)
+    agregarMensaje(mensaje, 'user')
     setInput('')
     setCargando(true)
 
@@ -53,12 +81,13 @@ export default function ChatTab({ sesion, onSesionExpirada }) {
         onSesionExpirada
       )
 
-      if (!response.ok) throw new Error(await mensajeDeError(response))
+      if (!response.ok) throw new Error(await mensajeDeError(response, 'No se pudo enviar el mensaje.'))
 
       const data = await response.json()
-      agregarMensaje(`Agente: ${data.respuesta} (${data.fuente || 'fuente desconocida'})`, 'bot')
+      const etiquetaFuente = data.fuente === 'ia' ? 'Asistido por IA' : 'Guía rápida'
+      agregarMensaje(data.respuesta, 'bot', etiquetaFuente)
     } catch (error) {
-      agregarMensaje('Error: ' + error.message, 'feedback-error')
+      agregarMensaje(error.message || 'No se pudo obtener respuesta.', 'feedback-error')
     } finally {
       setCargando(false)
     }
@@ -76,47 +105,97 @@ export default function ChatTab({ sesion, onSesionExpirada }) {
     }
   }
 
-  function limpiarChat() {
-    setMensajes([])
+  function solicitarLimpiar() {
+    if (!tieneMensajesUsuario) return
+    setConfirmarLimpiar(true)
+  }
+
+  function confirmarLimpiarChat() {
+    setMensajes([saludoInicial(sesion)])
+    setConfirmarLimpiar(false)
   }
 
   return (
-    <div className="bg-surface rounded-lg border border-line flex flex-col overflow-hidden h-[640px]">
+    <div className="bg-surface rounded-lg border border-line flex flex-col overflow-hidden h-[calc(100vh-14rem)] min-h-[460px] max-h-[680px]">
+      <div className="flex items-center justify-between gap-3 px-5 py-3 border-b border-line bg-paper/60">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="text-sm font-medium text-ink">Tutor educativo</span>
+          {modoIa && (
+            <Badge tone={modoIa === 'ia' ? 'moss' : 'neutral'}>
+              {modoIa === 'ia' ? <Sparkles size={12} aria-hidden="true" /> : <Cpu size={12} aria-hidden="true" />}
+              {modoIa === 'ia' ? 'Asistido por IA' : 'Guía rápida'}
+            </Badge>
+          )}
+        </div>
+        {tieneMensajesUsuario && (
+          <Button variant="ghost" size="sm" onClick={solicitarLimpiar} disabled={cargando}>
+            <RotateCcw size={13} />
+            Nueva conversación
+          </Button>
+        )}
+      </div>
+
       <div ref={chatBoxRef} className="flex-1 overflow-y-auto px-5 py-5 flex flex-col gap-3">
         {mensajes.map((mensaje, index) => (
-          <MessageBubble key={index} tipo={mensaje.tipo} texto={mensaje.texto} />
+          <MessageBubble key={index} tipo={mensaje.tipo} texto={mensaje.texto} origen={mensaje.origen} />
         ))}
         {cargando && (
-          <div className="self-center py-2">
-            <Spinner size="md" />
+          <div className="self-start bg-paper border border-line rounded-lg px-4 py-2.5">
+            <Spinner label="Escribiendo..." size="sm" />
           </div>
         )}
       </div>
 
-      <div className="flex flex-wrap gap-2 px-5 pb-3">
-        {SUGERENCIAS.map((texto) => (
-          <Chip key={texto} onClick={() => enviarChat(texto)}>
-            {texto}
-          </Chip>
-        ))}
-      </div>
+      {!tieneMensajesUsuario && (
+        <div className="flex flex-wrap gap-2 px-5 pb-3">
+          {SUGERENCIAS_INICIALES.map((texto) => (
+            <Chip key={texto} disabled={cargando} onClick={() => enviarChat(texto)}>
+              {texto}
+            </Chip>
+          ))}
+        </div>
+      )}
 
-      <form onSubmit={onSubmit} className="border-t border-line bg-paper p-4 flex flex-col gap-3">
+      {confirmarLimpiar && (
+        <div className="border-t border-line bg-ochre-50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-ink">
+          <span>¿Iniciar una conversación nueva? Se limpiará el historial visible.</span>
+          <span className="flex items-center gap-2">
+            <Button size="sm" variant="danger" onClick={confirmarLimpiarChat}>
+              Sí, reiniciar
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => setConfirmarLimpiar(false)}>
+              Cancelar
+            </Button>
+          </span>
+        </div>
+      )}
+
+      {mensajes.length > 1 && (
+        <div className="border-t border-line bg-paper/50 px-4 py-2 flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-medium text-ink-muted mr-1">Seguir:</span>
+          {ACCIONES_SEGUIMIENTO.map((texto) => (
+            <Chip key={texto} disabled={cargando} onClick={() => enviarChat(texto)} className="px-2.5 py-1 text-[11px]">
+              {texto}
+            </Chip>
+          ))}
+        </div>
+      )}
+
+      <form onSubmit={onSubmit} className="border-t border-line bg-paper p-4 flex flex-col gap-2.5">
         <Textarea
           aria-label="Mensaje"
           value={input}
+          disabled={cargando}
           onChange={(event) => setInput(event.target.value)}
           onKeyDown={onKeyDown}
-          placeholder="Escribe una pregunta o cuéntame qué error quieres repasar... (ej: no entiendo las ecuaciones)"
+          placeholder="Escribe una pregunta o cuéntame qué tema quieres repasar..."
+          className="min-h-16"
         />
-        <div className="flex gap-2.5">
-          <Button type="submit" className="flex-1">
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-xs text-ink-faint">Enter para enviar · Shift+Enter para salto de línea</span>
+          <Button type="submit" disabled={cargando || !input.trim()}>
             <Send size={15} />
-            Enviar pregunta
-          </Button>
-          <Button variant="secondary" onClick={limpiarChat} className="flex-1">
-            <Eraser size={15} />
-            Limpiar chat
+            {cargando ? 'Enviando...' : 'Enviar'}
           </Button>
         </div>
       </form>
@@ -124,7 +203,7 @@ export default function ChatTab({ sesion, onSesionExpirada }) {
   )
 }
 
-function MessageBubble({ tipo, texto }) {
+function MessageBubble({ tipo, texto, origen }) {
   const estilos = {
     user: 'bg-moss-500 text-white self-end',
     bot: 'bg-paper border border-line text-ink self-start',
@@ -132,9 +211,12 @@ function MessageBubble({ tipo, texto }) {
   }
 
   return (
-    <div className={`px-4 py-2.5 rounded-lg max-w-[85%] text-sm leading-relaxed break-words ${estilos[tipo] || estilos.bot}`}>
-      {tipo === 'feedback-error' && <X size={14} className="inline mr-1" />}
-      {texto}
+    <div className={`flex flex-col gap-1 max-w-[85%] ${tipo === 'user' ? 'self-end items-end' : 'self-start items-start'}`}>
+      <div className={`px-4 py-2.5 rounded-lg text-sm leading-relaxed break-words whitespace-pre-wrap ${estilos[tipo] || estilos.bot}`}>
+        {tipo === 'feedback-error' && <X size={14} className="inline mr-1" />}
+        {texto}
+      </div>
+      {tipo === 'bot' && origen && <span className="text-[11px] text-ink-faint px-1">{origen}</span>}
     </div>
   )
 }

@@ -18,7 +18,7 @@ export default function PinJoin({ size = 'lg' }) {
       <Input
         type="text"
         aria-label="PIN de la partida"
-        placeholder="PIN de la partida"
+        placeholder="Ej. 482910"
         autoCapitalize="characters"
         autoComplete="off"
         maxLength={12}

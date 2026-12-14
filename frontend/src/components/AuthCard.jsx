@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { autenticar } from '../api.js'
 import SubNav from './SubNav.jsx'
-import { Button, Field, Input, Notice } from './ui'
+import { Button, Field, Input, Notice, PasswordInput } from './ui'
 
 const MODOS = [
   { id: 'login', label: 'Iniciar sesión' },
@@ -108,8 +108,7 @@ export default function AuthCard({ onSesion, className = '' }) {
           />
         </Field>
         <Field label="Contraseña" error={mostrar('password')} help={esRegistro ? 'Mínimo 6 caracteres.' : undefined}>
-          <Input
-            type="password"
+          <PasswordInput
             autoComplete={esRegistro ? 'new-password' : 'current-password'}
             value={valores.password}
             onChange={cambiar('password')}
@@ -118,8 +117,7 @@ export default function AuthCard({ onSesion, className = '' }) {
         </Field>
         {esRegistro && (
           <Field label="Confirmar contraseña" error={mostrar('confirmar')}>
-            <Input
-              type="password"
+            <PasswordInput
               autoComplete="new-password"
               value={valores.confirmar}
               onChange={cambiar('confirmar')}
@@ -133,7 +131,8 @@ export default function AuthCard({ onSesion, className = '' }) {
               type="text"
               autoComplete="off"
               autoCapitalize="characters"
-              maxLength={12}
+              maxLength={6}
+              placeholder="Ej. ABC123"
               value={valores.codigoCurso}
               onChange={cambiar('codigoCurso')}
               className="font-display tracking-widest uppercase"

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle } from 'lucide-react'
+import { AlertTriangle, X } from 'lucide-react'
 import { useSesion } from './hooks.js'
+import { etiquetaRol } from './formatters.js'
 import Landing from './components/Landing.jsx'
 import Sidebar, { tabsParaRol } from './components/Sidebar.jsx'
 import Spinner from './components/Spinner.jsx'
@@ -28,7 +29,7 @@ const TAB_TITLES = {
   cuestionarios: 'Cuestionarios',
   juego: 'Juego en vivo',
   historial: 'Historial de juegos',
-  carga: 'Carga masiva',
+  carga: 'Importar notas',
   admin: 'Administración',
 }
 
@@ -69,10 +70,18 @@ export default function App() {
   const toast = aviso && (
     <div
       role="alert"
-      className="fixed top-4 right-4 z-50 bg-surface border border-ochre/50 text-ink rounded-lg shadow-float px-4 py-3 flex items-center gap-2 text-sm max-w-sm"
+      className="fixed top-4 right-4 z-50 bg-surface border border-ochre/50 text-ink rounded-lg shadow-float px-4 py-3 flex items-center gap-2.5 text-sm max-w-sm"
     >
       <AlertTriangle size={16} className="shrink-0 text-ochre-600" />
-      <span>{aviso}</span>
+      <span className="flex-1">{aviso}</span>
+      <button
+        type="button"
+        onClick={limpiarAviso}
+        aria-label="Cerrar aviso"
+        className="text-ink-muted hover:text-ink p-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
+      >
+        <X size={15} />
+      </button>
     </div>
   )
 
@@ -94,7 +103,7 @@ export default function App() {
     return (
       <>
         {toast}
-        <JuegoJugador pin={pinJuego} sesion={sesion} onSesion={iniciar} />
+        <JuegoJugador pin={pinJuego} sesion={sesion} onSesion={iniciar} onLogout={cerrar} />
       </>
     )
   }
@@ -119,41 +128,98 @@ export default function App() {
 function AppAutenticada({ sesion, onLogout, onSesionExpirada }) {
   const [activeTab, setActiveTab] = useState(() => tabInicial(sesion.role))
   const [editorSucio, setEditorSucio] = useState(false)
-  const [destinoPendiente, setDestinoPendiente] = useState(null)
+  const [juegoActivo, setJuegoActivo] = useState(false)
+  const [credencialesPendientes, setCredencialesPendientes] = useState(false)
+  const [destinoPendiente, setDestinoPendiente] = useState(null) // { tab, motivo }
   const [verPassword, setVerPassword] = useState(false)
 
   // Si la pestaña activa no existe para este rol, volver a la inicial.
   useEffect(() => {
-    if (!tabsParaRol(sesion.role).some((tab) => tab.id === activeTab)) setActiveTab(tabInicial(sesion.role))
+    if (!tabsParaRol(sesion.role).some((tab) => tab.id === activeTab)) {
+      setActiveTab(tabInicial(sesion.role))
+    }
   }, [sesion.role, activeTab])
 
-  // Aviso nativo al cerrar o recargar la página con cambios sin guardar.
+  // Sincronizar ?tab=<id> con la URL para conservar la pestaña al recargar.
   useEffect(() => {
-    if (!editorSucio) return undefined
+    try {
+      const url = new URL(window.location.href)
+      if (url.searchParams.get('tab') !== activeTab) {
+        url.searchParams.set('tab', activeTab)
+        window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+      }
+    } catch {
+      // ignore
+    }
+  }, [activeTab])
+
+  useEffect(() => {
+    const onPopState = () => {
+      setActiveTab(tabInicial(sesion.role))
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [sesion.role])
+
+  // Aviso nativo al cerrar o recargar la página con cambios sin guardar o partida en curso.
+  const requiereConfirmacionSalida = editorSucio || juegoActivo || credencialesPendientes
+  useEffect(() => {
+    if (!requiereConfirmacionSalida) return undefined
     const handler = (event) => {
       event.preventDefault()
       event.returnValue = ''
     }
     window.addEventListener('beforeunload', handler)
     return () => window.removeEventListener('beforeunload', handler)
-  }, [editorSucio])
+  }, [requiereConfirmacionSalida])
 
   function navegar(tab) {
     if (tab === activeTab) return
     if (editorSucio && activeTab === 'cuestionarios') {
-      setDestinoPendiente(tab)
+      setDestinoPendiente({ tab, motivo: 'editor' })
       return
     }
+    if (juegoActivo && activeTab === 'juego') {
+      setDestinoPendiente({ tab, motivo: 'juego' })
+      return
+    }
+    if (credencialesPendientes && activeTab === 'cursos') {
+      setDestinoPendiente({ tab, motivo: 'credenciales' })
+      return
+    }
+    setDestinoPendiente(null)
     setActiveTab(tab)
   }
 
-  function salirSinGuardar() {
-    setEditorSucio(false)
-    setActiveTab(destinoPendiente)
+  function confirmarSalida() {
+    if (!destinoPendiente) return
+    if (destinoPendiente.motivo === 'editor') setEditorSucio(false)
+    if (destinoPendiente.motivo === 'juego') setJuegoActivo(false)
+    if (destinoPendiente.motivo === 'credenciales') setCredencialesPendientes(false)
+    setActiveTab(destinoPendiente.tab)
     setDestinoPendiente(null)
   }
 
   const esDocente = sesion.role === 'docente' || sesion.role === 'admin'
+
+  const textoGuardia =
+    destinoPendiente?.motivo === 'juego'
+      ? {
+          mensaje: 'Tienes una partida en vivo abierta. Si cambias de sección ahora, te desconectarás de la consola del host.',
+          quedarse: 'Volver a la partida',
+          salir: 'Salir de todas formas',
+        }
+      : destinoPendiente?.motivo === 'credenciales'
+        ? {
+            mensaje: 'Aún no descargas las credenciales de los estudiantes cargados. Solo se pueden bajar una vez.',
+            quedarse: 'Quedarme y descargar',
+            salir: 'Salir sin descargar',
+          }
+        : {
+            mensaje: 'Tienes cambios sin guardar en el cuestionario. Si sales ahora, se perderán.',
+            quedarse: 'Seguir editando',
+            salir: 'Salir sin guardar',
+          }
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-paper">
@@ -165,18 +231,21 @@ function AppAutenticada({ sesion, onLogout, onSesionExpirada }) {
       <div className="flex-1 flex flex-col min-w-0">
         <main className="flex-1 px-5 py-8 md:px-10 md:py-12">
           <div className="max-w-5xl mx-auto flex flex-col gap-8">
-            <PageHeader eyebrow={sesion.role} title={activeTab === 'cursos' && sesion.role === 'estudiante' ? 'Mis cursos' : TAB_TITLES[activeTab] || ''} />
+            <PageHeader
+              eyebrow={etiquetaRol(sesion.role)}
+              title={activeTab === 'cursos' && sesion.role === 'estudiante' ? 'Mis cursos' : TAB_TITLES[activeTab] || ''}
+            />
 
             {destinoPendiente && (
               <Notice tone="warning" icon={AlertTriangle}>
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <span>Tienes cambios sin guardar en el cuestionario. Si sales ahora, se perderán.</span>
+                  <span>{textoGuardia.mensaje}</span>
                   <span className="flex gap-2">
                     <Button size="sm" variant="secondary" onClick={() => setDestinoPendiente(null)}>
-                      Seguir editando
+                      {textoGuardia.quedarse}
                     </Button>
-                    <Button size="sm" variant="danger" onClick={salirSinGuardar}>
-                      Salir sin guardar
+                    <Button size="sm" variant="danger" onClick={confirmarSalida}>
+                      {textoGuardia.salir}
                     </Button>
                   </span>
                 </div>
@@ -195,12 +264,23 @@ function AppAutenticada({ sesion, onLogout, onSesionExpirada }) {
             {activeTab === 'unirse' && sesion.role === 'estudiante' && <UnirseTab />}
 
             {esDocente && activeTab === 'panel' && <DocenteTab sesion={sesion} onSesionExpirada={onSesionExpirada} />}
-            {esDocente && activeTab === 'cursos' && <CursosTab sesion={sesion} onSesionExpirada={onSesionExpirada} />}
+            {esDocente && activeTab === 'cursos' && (
+              <CursosTab
+                sesion={sesion}
+                onSesionExpirada={onSesionExpirada}
+                onCredencialesPendientes={setCredencialesPendientes}
+              />
+            )}
             {esDocente && activeTab === 'cuestionarios' && (
               <CuestionariosTab sesion={sesion} onSesionExpirada={onSesionExpirada} onDirtyChange={setEditorSucio} />
             )}
             {esDocente && activeTab === 'juego' && (
-              <JuegoEnVivoTab sesion={sesion} onSesionExpirada={onSesionExpirada} onVerHistorial={() => navegar('historial')} />
+              <JuegoEnVivoTab
+                sesion={sesion}
+                onSesionExpirada={onSesionExpirada}
+                onVerHistorial={() => navegar('historial')}
+                onJuegoActivoChange={setJuegoActivo}
+              />
             )}
             {esDocente && activeTab === 'historial' && (
               <HistorialJuegosTab sesion={sesion} onSesionExpirada={onSesionExpirada} />

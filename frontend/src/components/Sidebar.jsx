@@ -11,6 +11,7 @@ import {
   Settings,
   LogOut,
 } from 'lucide-react'
+import { etiquetaRol } from '../formatters.js'
 import { Badge } from './ui'
 
 const TABS_ESTUDIANTE = [
@@ -26,7 +27,7 @@ const TABS_DOCENTE = [
   { id: 'cuestionarios', label: 'Cuestionarios', icon: FileQuestion },
   { id: 'juego', label: 'Juego en vivo', icon: Gamepad2 },
   { id: 'historial', label: 'Historial de juegos', icon: History },
-  { id: 'carga', label: 'Carga masiva', icon: Upload },
+  { id: 'carga', label: 'Importar notas', icon: Upload },
 ]
 
 const TAB_ADMIN = { id: 'admin', label: 'Administración', icon: Settings }
@@ -37,13 +38,11 @@ export function tabsParaRol(role) {
   return TABS_ESTUDIANTE
 }
 
-const ROL_LABEL = { estudiante: 'Estudiante', docente: 'Docente', admin: 'Administrador' }
-
 function Wordmark() {
   return (
     <div className="min-w-0">
       <p className="font-display text-lg font-medium text-ink leading-tight tracking-tight">Agente Educativo</p>
-      <p className="text-xs text-ink-muted mt-0.5">Prototipo de tesis · ULEAM</p>
+      <p className="text-xs text-ink-muted mt-0.5">Plataforma educativa · ULEAM</p>
     </div>
   )
 }
@@ -51,6 +50,7 @@ function Wordmark() {
 export default function Sidebar({ activeTab, onChange, sesion, onLogout, onCambiarPassword }) {
   const tabs = tabsParaRol(sesion.role)
   const visible = sesion.nombre || sesion.username
+  const rolTexto = etiquetaRol(sesion.role)
 
   return (
     <aside className="bg-surface border-b md:border-b-0 md:border-r border-line md:w-64 md:h-screen md:sticky md:top-0 md:flex md:flex-col flex-shrink-0">
@@ -58,25 +58,33 @@ export default function Sidebar({ activeTab, onChange, sesion, onLogout, onCambi
         <Wordmark />
       </div>
 
-      <div className="flex md:hidden items-center justify-between px-4 pt-3">
+      <div className="flex md:hidden items-center justify-between gap-3 px-4 pt-3 pb-1">
         <Wordmark />
-        <div className="flex items-center gap-1">
-          <button
-            onClick={onCambiarPassword}
-            title="Cambiar contraseña"
-            aria-label="Cambiar contraseña"
-            className="text-ink-muted hover:text-ink p-1.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
-          >
-            <KeyRound size={18} />
-          </button>
-          <button
-            onClick={onLogout}
-            title="Cerrar sesión"
-            aria-label="Cerrar sesión"
-            className="text-ink-muted hover:text-ink p-1.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
-          >
-            <LogOut size={18} />
-          </button>
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="text-right min-w-0">
+            <p className="text-xs font-medium text-ink truncate max-w-[120px]">{visible}</p>
+            <Badge tone="moss" className="mt-0.5">
+              {rolTexto}
+            </Badge>
+          </div>
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              onClick={onCambiarPassword}
+              title="Cambiar contraseña"
+              aria-label="Cambiar contraseña"
+              className="text-ink-muted hover:text-ink p-1.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
+            >
+              <KeyRound size={18} />
+            </button>
+            <button
+              onClick={onLogout}
+              title="Cerrar sesión"
+              aria-label="Cerrar sesión"
+              className="text-ink-muted hover:text-ink p-1.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
+            >
+              <LogOut size={18} />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -89,26 +97,26 @@ export default function Sidebar({ activeTab, onChange, sesion, onLogout, onCambi
       <div className="hidden md:block flex-1" />
 
       <div className="hidden md:block border-t border-line px-5 py-4">
-       <div className="flex items-center gap-3">
-        <div className="w-8 h-8 rounded-full bg-moss-50 border border-moss-200 text-moss-700 flex items-center justify-center font-medium text-sm shrink-0">
-          {visible.charAt(0).toUpperCase()}
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 rounded-full bg-moss-50 border border-moss-200 text-moss-700 flex items-center justify-center font-medium text-sm shrink-0">
+            {visible.charAt(0).toUpperCase()}
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium text-ink truncate">{visible}</p>
+            {sesion.nombre && <p className="text-xs text-ink-muted truncate">@{sesion.username}</p>}
+            <Badge tone="moss" className="mt-1">
+              {rolTexto}
+            </Badge>
+          </div>
+          <button
+            onClick={onLogout}
+            title="Cerrar sesión"
+            aria-label="Cerrar sesión"
+            className="text-ink-muted hover:text-ink p-1.5 shrink-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
+          >
+            <LogOut size={16} />
+          </button>
         </div>
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium text-ink truncate">{visible}</p>
-          {sesion.nombre && <p className="text-xs text-ink-muted truncate">@{sesion.username}</p>}
-          <Badge tone="moss" className="mt-1">
-            {ROL_LABEL[sesion.role] || sesion.role}
-          </Badge>
-        </div>
-        <button
-          onClick={onLogout}
-          title="Cerrar sesión"
-          aria-label="Cerrar sesión"
-          className="text-ink-muted hover:text-ink p-1.5 shrink-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
-        >
-          <LogOut size={16} />
-        </button>
-       </div>
         <button
           onClick={onCambiarPassword}
           className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted hover:text-ink rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"

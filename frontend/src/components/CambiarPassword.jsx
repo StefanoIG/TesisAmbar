@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { KeyRound, LogOut, X } from 'lucide-react'
 import { cambiarPassword } from '../api.js'
-import { Button, Field, Input, Notice } from './ui'
+import { Button, Field, Notice, PasswordInput } from './ui'
 
 // Formulario: contraseña actual, nueva y confirmación. onListo() se llama tras cambiarla.
 export function FormCambiarPassword({ sesion, onSesionExpirada, onListo, onCancelar }) {
@@ -31,13 +31,13 @@ export function FormCambiarPassword({ sesion, onSesionExpirada, onListo, onCance
   return (
     <form onSubmit={enviar} noValidate className="flex flex-col gap-4">
       <Field label="Contraseña actual">
-        <Input type="password" autoComplete="current-password" value={valores.actual} onChange={cambiar('actual')} autoFocus />
+        <PasswordInput autoComplete="current-password" value={valores.actual} onChange={cambiar('actual')} autoFocus />
       </Field>
       <Field label="Contraseña nueva" help="Mínimo 6 caracteres y distinta de la actual.">
-        <Input type="password" autoComplete="new-password" value={valores.nueva} onChange={cambiar('nueva')} />
+        <PasswordInput autoComplete="new-password" value={valores.nueva} onChange={cambiar('nueva')} />
       </Field>
       <Field label="Confirmar contraseña nueva">
-        <Input type="password" autoComplete="new-password" value={valores.confirmar} onChange={cambiar('confirmar')} />
+        <PasswordInput autoComplete="new-password" value={valores.confirmar} onChange={cambiar('confirmar')} />
       </Field>
       {error && <Notice tone="danger">{error}</Notice>}
       <div className="flex gap-2">
@@ -85,8 +85,25 @@ export function PasswordForzada({ sesion, onSesionExpirada, onListo, onLogout })
 // Panel superpuesto (desde la barra lateral) para cambiar la contraseña voluntariamente.
 export function PanelCambiarPassword({ sesion, onSesionExpirada, onCerrar }) {
   const [listo, setListo] = useState(false)
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') onCerrar()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onCerrar])
+
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/30 px-4" role="dialog" aria-modal="true" aria-label="Cambiar contraseña">
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center bg-ink/30 px-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Cambiar contraseña"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onCerrar()
+      }}
+    >
       <div className="w-full max-w-sm bg-surface border border-line rounded-lg shadow-float p-6 flex flex-col gap-4">
         <div className="flex items-start justify-between gap-3">
           <h2 className="text-base font-semibold text-ink flex items-center gap-2">

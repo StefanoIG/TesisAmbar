@@ -23,7 +23,7 @@ function formatoSegundos(s) {
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`
 }
 
-export default function CargaEstudiantes({ curso, sesion, onSesionExpirada, onProcesado }) {
+export default function CargaEstudiantes({ curso, sesion, onSesionExpirada, onProcesado, onCredencialesPendientes }) {
   const inputRef = useRef(null)
   const [archivo, setArchivo] = useState(null)
   const [arrastrando, setArrastrando] = useState(false)
@@ -35,6 +35,14 @@ export default function CargaEstudiantes({ curso, sesion, onSesionExpirada, onPr
   const [credBajando, setCredBajando] = useState(false)
   const [credDescargadas, setCredDescargadas] = useState(false)
   const [credError, setCredError] = useState('')
+
+  const credencialesPendientes = Boolean(resultado?.credenciales_id && !credDescargadas)
+
+  useEffect(() => {
+    onCredencialesPendientes?.(credencialesPendientes)
+  }, [credencialesPendientes, onCredencialesPendientes])
+
+  useEffect(() => () => onCredencialesPendientes?.(false), [onCredencialesPendientes])
 
   // Cronómetro mientras sube: la carga de 500 filas puede tardar cerca de un minuto.
   useEffect(() => {
@@ -168,7 +176,7 @@ export default function CargaEstudiantes({ curso, sesion, onSesionExpirada, onPr
       </section>
 
       <div>
-        <Button variant="secondary" onClick={bajarPlantilla} disabled={bajandoPlantilla}>
+        <Button variant="secondary" onClick={bajarPlantilla} disabled={bajandoPlantilla || subiendo}>
           <Download size={15} />
           {bajandoPlantilla ? 'Descargando...' : 'Descargar plantilla'}
         </Button>
@@ -177,12 +185,16 @@ export default function CargaEstudiantes({ curso, sesion, onSesionExpirada, onPr
       <div
         onDragOver={(event) => {
           event.preventDefault()
-          setArrastrando(true)
+          if (!subiendo) setArrastrando(true)
         }}
         onDragLeave={() => setArrastrando(false)}
         onDrop={soltar}
         className={`border border-dashed rounded-lg px-6 py-8 flex flex-col items-center text-center gap-3 transition-colors ${
-          arrastrando ? 'border-moss-500 bg-moss-50' : 'border-line-strong bg-paper'
+          subiendo
+            ? 'border-line bg-paper/60 opacity-60'
+            : arrastrando
+              ? 'border-moss-500 bg-moss-50'
+              : 'border-line-strong bg-paper'
         }`}
       >
         <Upload size={20} className="text-ink-faint" />
@@ -206,8 +218,11 @@ export default function CargaEstudiantes({ curso, sesion, onSesionExpirada, onPr
           onChange={(event) => elegir(event.target.files?.[0] || null)}
         />
         <label
-          htmlFor={`archivo-estudiantes-${curso.id}`}
-          className={`cursor-pointer rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm font-medium text-ink hover:bg-paper ${FOCUS_RING}`}
+          htmlFor={subiendo ? undefined : `archivo-estudiantes-${curso.id}`}
+          aria-disabled={subiendo || undefined}
+          className={`rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm font-medium text-ink ${FOCUS_RING} ${
+            subiendo ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer hover:bg-paper'
+          }`}
         >
           {archivo ? 'Elegir otro archivo' : 'Elegir archivo'}
         </label>
@@ -250,8 +265,9 @@ export default function CargaEstudiantes({ curso, sesion, onSesionExpirada, onPr
                 )}
               </div>
               <Notice tone="warning" icon={AlertTriangle}>
-                Solo se puede descargar una vez y expira en 30 minutos. Entrega a cada estudiante su usuario y contraseña
-                temporal; deberá cambiarla al ingresar.
+                {credencialesPendientes
+                  ? 'Aún no descargas las credenciales. Solo se pueden descargar una vez y expiran en 30 minutos; no cierres esta pantalla antes de bajarlas.'
+                  : 'Entrega a cada estudiante su usuario y contraseña temporal; deberá cambiarla al ingresar.'}
               </Notice>
               {credError && <Notice tone="danger">{credError}</Notice>}
             </div>

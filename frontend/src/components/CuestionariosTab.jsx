@@ -1,8 +1,28 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowLeft, ArrowUp, Copy, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, CheckCircle2, Copy, Eye, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { API_BASE, fetchConSesion, formatearFecha, mensajeDeError } from '../api.js'
+import { MATERIAS_COMUNES, plural } from '../formatters.js'
+import { LETRAS_OPCION } from '../hooks.js'
 import Spinner from './Spinner.jsx'
-import { Badge, Button, Card, EmptyState, Field, Input, Notice, Table, THead, Th, TBody, Tr, Td, Textarea } from './ui'
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  Notice,
+  SearchInput,
+  Select,
+  SubViewHeader,
+  Table,
+  THead,
+  Th,
+  TBody,
+  Tr,
+  Td,
+  Textarea,
+} from './ui'
 
 // Límites del backend (cuestionarios.py).
 const MAX_PREGUNTAS = 50
@@ -27,6 +47,7 @@ function desdeApi(c) {
     titulo: c.titulo || '',
     descripcion: c.descripcion || '',
     materia: c.materia || '',
+    es_ejemplo: !!c.es_ejemplo,
     preguntas: (c.preguntas || []).map((p) => ({
       clave: nuevaClave(),
       enunciado: p.enunciado,
@@ -76,6 +97,8 @@ function validar(f) {
 
 export default function CuestionariosTab({ sesion, onSesionExpirada, onDirtyChange }) {
   const [editor, setEditor] = useState(null) // { form, base } mientras se edita
+  const [vistaPrevia, setVistaPrevia] = useState(null) // cuestionario completo en modo solo lectura
+  const [abriendoId, setAbriendoId] = useState(null)
   const [lista, setLista] = useState(null)
   const [error, setError] = useState('')
   const [aviso, setAviso] = useState(null) // { texto, ok }
@@ -100,11 +123,13 @@ export default function CuestionariosTab({ sesion, onSesionExpirada, onDirtyChan
 
   async function abrirEditor(id) {
     setAviso(null)
+    setVistaPrevia(null)
     if (id === null) {
       const form = formularioVacio()
       setEditor({ form, base: JSON.stringify(haciaApi(form)) })
       return
     }
+    setAbriendoId(id)
     try {
       const response = await fetchConSesion(`${API_BASE}/docente/cuestionarios/${id}`, {}, sesion.token, onSesionExpirada)
       if (!response.ok) throw new Error(await mensajeDeError(response))
@@ -112,6 +137,49 @@ export default function CuestionariosTab({ sesion, onSesionExpirada, onDirtyChan
       setEditor({ form, base: JSON.stringify(haciaApi(form)) })
     } catch (err) {
       setAviso({ texto: err.message, ok: false })
+    } finally {
+      setAbriendoId(null)
+    }
+  }
+
+  async function abrirVistaPrevia(id) {
+    setAviso(null)
+    setAbriendoId(id)
+    try {
+      const response = await fetchConSesion(`${API_BASE}/docente/cuestionarios/${id}`, {}, sesion.token, onSesionExpirada)
+      if (!response.ok) throw new Error(await mensajeDeError(response))
+      setVistaPrevia(await response.json())
+    } catch (err) {
+      setAviso({ texto: err.message, ok: false })
+    } finally {
+      setAbriendoId(null)
+    }
+  }
+
+  async function duplicarDesdePrevia(id) {
+    setAbriendoId(id)
+    setAviso(null)
+    try {
+      const response = await fetchConSesion(
+        `${API_BASE}/docente/cuestionarios/${id}/duplicar`,
+        { method: 'POST' },
+        sesion.token,
+        onSesionExpirada
+      )
+      if (!response.ok) throw new Error(await mensajeDeError(response))
+      const copia = await response.json()
+      await cargarLista()
+      setVistaPrevia(null)
+      if (copia?.id) {
+        const form = desdeApi(copia)
+        setEditor({ form, base: JSON.stringify(haciaApi(form)) })
+      } else {
+        setAviso({ texto: 'Cuestionario duplicado. Ya puedes editar la copia.', ok: true })
+      }
+    } catch (err) {
+      setAviso({ texto: err.message, ok: false })
+    } finally {
+      setAbriendoId(null)
     }
   }
 
@@ -133,23 +201,151 @@ export default function CuestionariosTab({ sesion, onSesionExpirada, onDirtyChan
     )
   }
 
+  if (vistaPrevia) {
+    return (
+      <VistaPrevia
+        cuestionario={vistaPrevia}
+        ocupado={abriendoId === vistaPrevia.id}
+        onVolver={() => setVistaPrevia(null)}
+        onEditar={() => abrirEditor(vistaPrevia.id)}
+        onDuplicar={() => duplicarDesdePrevia(vistaPrevia.id)}
+      />
+    )
+  }
+
   return (
     <ListaCuestionarios
       lista={lista}
       error={error}
       aviso={aviso}
       setAviso={setAviso}
+      abriendoId={abriendoId}
       sesion={sesion}
       onSesionExpirada={onSesionExpirada}
       onEditar={abrirEditor}
+      onVerPrevia={abrirVistaPrevia}
       onRecargar={cargarLista}
     />
   )
 }
 
-function ListaCuestionarios({ lista, error, aviso, setAviso, sesion, onSesionExpirada, onEditar, onRecargar }) {
+function VistaPrevia({ cuestionario, ocupado, onVolver, onEditar, onDuplicar }) {
+  const preguntas = cuestionario.preguntas || []
+  const metaTexto = [
+    plural(preguntas.length, 'pregunta', 'preguntas'),
+    cuestionario.actualizado_en ? `Actualizado ${formatearFecha(cuestionario.actualizado_en)}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  return (
+    <div className="flex flex-col gap-6 max-w-3xl">
+      <SubViewHeader
+        backLabel="Volver a cuestionarios"
+        onBack={onVolver}
+        title={cuestionario.titulo}
+        badges={
+          <>
+            {cuestionario.es_ejemplo && <Badge tone="clay">Ejemplo · solo lectura</Badge>}
+            {cuestionario.materia && <Badge tone="moss">{cuestionario.materia}</Badge>}
+          </>
+        }
+        subtitle={cuestionario.descripcion ? `${cuestionario.descripcion} · ${metaTexto}` : metaTexto}
+        actions={
+          <>
+            {!cuestionario.es_ejemplo && (
+              <Button variant="secondary" onClick={onEditar} disabled={ocupado}>
+                <Pencil size={14} />
+                Editar
+              </Button>
+            )}
+            <Button onClick={onDuplicar} disabled={ocupado}>
+              <Copy size={14} />
+              {ocupado ? 'Duplicando...' : cuestionario.es_ejemplo ? 'Duplicar para editar' : 'Duplicar'}
+            </Button>
+          </>
+        }
+      />
+
+      <section className="flex flex-col gap-4">
+        {preguntas.map((p, i) => (
+          <Card key={i} bodyClassName="p-5 gap-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <p className="font-medium text-ink">
+                <span className="font-display text-ink-muted mr-2 tnum">{i + 1}.</span>
+                {p.enunciado}
+              </p>
+              {p.tema && <Badge>{p.tema}</Badge>}
+            </div>
+            <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {(p.opciones || []).map((opcion, j) => {
+                const esCorrecta = j === p.correcta_index
+                return (
+                  <li
+                    key={j}
+                    className={`rounded-lg border px-3.5 py-2.5 text-sm flex items-center gap-2.5 ${
+                      esCorrecta
+                        ? 'border-moss-400 bg-moss-50/80 text-moss-800 font-medium'
+                        : 'border-line bg-paper/60 text-ink-muted'
+                    }`}
+                  >
+                    <span
+                      className={`w-6 h-6 rounded-md text-xs font-semibold flex items-center justify-center shrink-0 ${
+                        esCorrecta ? 'bg-moss-500 text-white' : 'bg-surface border border-line text-ink-muted'
+                      }`}
+                    >
+                      {LETRAS_OPCION[j] || j + 1}
+                    </span>
+                    <span className="flex-1">{opcion}</span>
+                    {esCorrecta && <CheckCircle2 size={15} className="text-moss-600 shrink-0" />}
+                  </li>
+                )
+              })}
+            </ul>
+          </Card>
+        ))}
+      </section>
+    </div>
+  )
+}
+
+function ListaCuestionarios({
+  lista,
+  error,
+  aviso,
+  setAviso,
+  abriendoId,
+  sesion,
+  onSesionExpirada,
+  onEditar,
+  onVerPrevia,
+  onRecargar,
+}) {
   const [confirmarId, setConfirmarId] = useState(null)
   const [ocupadoId, setOcupadoId] = useState(null)
+  const [busqueda, setBusqueda] = useState('')
+  const [materiaFiltro, setMateriaFiltro] = useState('')
+
+  const materiasDisponibles = useMemo(() => {
+    if (!lista) return []
+    return [...new Set(lista.map((c) => (c.materia || '').trim()).filter(Boolean))].sort((a, b) =>
+      a.localeCompare(b, 'es')
+    )
+  }, [lista])
+
+  const filtrados = useMemo(() => {
+    if (!lista) return []
+    const q = busqueda.trim().toLowerCase()
+    return lista.filter((c) => {
+      if (materiaFiltro && (c.materia || '').trim() !== materiaFiltro) return false
+      if (!q) return true
+      return (
+        (c.titulo || '').toLowerCase().includes(q) ||
+        (c.descripcion || '').toLowerCase().includes(q) ||
+        (c.materia || '').toLowerCase().includes(q)
+      )
+    })
+  }, [lista, busqueda, materiaFiltro])
 
   async function accion(id, metodo, sufijo, textoOk) {
     setOcupadoId(id)
@@ -177,7 +373,7 @@ function ListaCuestionarios({ lista, error, aviso, setAviso, sesion, onSesionExp
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-ink-muted max-w-prose">
           Crea cuestionarios con preguntas de opción múltiple y úsalos en tus juegos en vivo. Los ejemplos son de solo
-          lectura: duplícalos para editarlos.
+          lectura: puedes ver sus preguntas o duplicarlos para editarlos.
         </p>
         <Button onClick={() => onEditar(null)}>
           <Plus size={15} />
@@ -193,79 +389,116 @@ function ListaCuestionarios({ lista, error, aviso, setAviso, sesion, onSesionExp
       )}
 
       {lista && lista.length > 0 && (
-        <Table>
-          <THead>
-            <Th>Título</Th>
-            <Th>Materia</Th>
-            <Th align="right">Preguntas</Th>
-            <Th>Actualizado</Th>
-            <Th />
-          </THead>
-          <TBody>
-            {lista.map((c) => {
-              const ocupado = ocupadoId === c.id
-              return (
-                <Tr key={c.id}>
-                  <Td>
-                    <span className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium">{c.titulo}</span>
-                      {c.es_ejemplo && <Badge tone="clay">Ejemplo</Badge>}
-                    </span>
-                    {c.descripcion && <span className="block text-xs text-ink-muted mt-0.5 line-clamp-1">{c.descripcion}</span>}
-                  </Td>
-                  <Td>{c.materia || '--'}</Td>
-                  <Td align="right" numeric>
-                    {c.total_preguntas}
-                  </Td>
-                  <Td numeric>{formatearFecha(c.actualizado_en)}</Td>
-                  <Td align="right">
-                    {confirmarId === c.id ? (
-                      <span className="inline-flex flex-wrap items-center justify-end gap-2">
-                        <span className="text-xs text-ink-muted">¿Eliminar este cuestionario?</span>
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          disabled={ocupado}
-                          onClick={() => accion(c.id, 'DELETE', '', 'Cuestionario eliminado.')}
-                        >
-                          Sí, eliminar
-                        </Button>
-                        <Button variant="secondary" size="sm" onClick={() => setConfirmarId(null)}>
-                          <X size={13} />
-                          Cancelar
-                        </Button>
-                      </span>
-                    ) : (
-                      <span className="inline-flex flex-wrap items-center justify-end gap-2">
-                        {!c.es_ejemplo && (
-                          <Button variant="secondary" size="sm" onClick={() => onEditar(c.id)} disabled={ocupado}>
-                            <Pencil size={13} />
-                            Editar
-                          </Button>
+        <>
+          <div className="flex flex-wrap items-center gap-3">
+            <SearchInput
+              value={busqueda}
+              onChange={setBusqueda}
+              ariaLabel="Buscar cuestionario"
+              placeholder="Buscar por título o materia..."
+              className="flex-1 min-w-[220px] max-w-sm"
+            />
+            {materiasDisponibles.length > 0 && (
+              <Select
+                fullWidth={false}
+                aria-label="Filtrar por materia"
+                value={materiaFiltro}
+                onChange={(event) => setMateriaFiltro(event.target.value)}
+                className="min-w-[13rem]"
+              >
+                <option value="">Todas las materias</option>
+                {materiasDisponibles.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </div>
+
+          {filtrados.length === 0 ? (
+            <EmptyState>No se encontraron cuestionarios con esos filtros.</EmptyState>
+          ) : (
+            <Table>
+              <THead>
+                <Th>Título</Th>
+                <Th>Materia</Th>
+                <Th align="right">Preguntas</Th>
+                <Th>Actualizado</Th>
+                <Th />
+              </THead>
+              <TBody>
+                {filtrados.map((c) => {
+                  const ocupado = ocupadoId === c.id || abriendoId === c.id
+                  const cargandoAbrir = abriendoId === c.id
+                  return (
+                    <Tr key={c.id}>
+                      <Td>
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium">{c.titulo}</span>
+                          {c.es_ejemplo && <Badge tone="clay">Ejemplo</Badge>}
+                        </span>
+                        {c.descripcion && <span className="block text-xs text-ink-muted mt-0.5 line-clamp-1">{c.descripcion}</span>}
+                      </Td>
+                      <Td>{c.materia || '--'}</Td>
+                      <Td align="right" numeric>
+                        {c.total_preguntas}
+                      </Td>
+                      <Td numeric>{formatearFecha(c.actualizado_en)}</Td>
+                      <Td align="right">
+                        {confirmarId === c.id ? (
+                          <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                            <span className="text-xs text-ink-muted">¿Eliminar este cuestionario?</span>
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              disabled={ocupado}
+                              onClick={() => accion(c.id, 'DELETE', '', 'Cuestionario eliminado.')}
+                            >
+                              {ocupado ? 'Eliminando...' : 'Sí, eliminar'}
+                            </Button>
+                            <Button variant="secondary" size="sm" disabled={ocupado} onClick={() => setConfirmarId(null)}>
+                              <X size={13} />
+                              Cancelar
+                            </Button>
+                          </span>
+                        ) : (
+                          <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                            <Button variant="ghost" size="sm" onClick={() => onVerPrevia(c.id)} disabled={ocupado}>
+                              <Eye size={13} />
+                              Ver preguntas
+                            </Button>
+                            {!c.es_ejemplo && (
+                              <Button variant="secondary" size="sm" onClick={() => onEditar(c.id)} disabled={ocupado}>
+                                <Pencil size={13} />
+                                {cargandoAbrir ? 'Abriendo...' : 'Editar'}
+                              </Button>
+                            )}
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={ocupado}
+                              onClick={() => accion(c.id, 'POST', '/duplicar', 'Cuestionario duplicado. Ya puedes editar la copia.')}
+                            >
+                              <Copy size={13} />
+                              Duplicar
+                            </Button>
+                            {!c.es_ejemplo && (
+                              <Button variant="ghost" size="sm" disabled={ocupado} onClick={() => setConfirmarId(c.id)}>
+                                <Trash2 size={13} />
+                                Eliminar
+                              </Button>
+                            )}
+                          </span>
                         )}
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={ocupado}
-                          onClick={() => accion(c.id, 'POST', '/duplicar', 'Cuestionario duplicado. Ya puedes editar la copia.')}
-                        >
-                          <Copy size={13} />
-                          Duplicar
-                        </Button>
-                        {!c.es_ejemplo && (
-                          <Button variant="ghost" size="sm" disabled={ocupado} onClick={() => setConfirmarId(c.id)}>
-                            <Trash2 size={13} />
-                            Eliminar
-                          </Button>
-                        )}
-                      </span>
-                    )}
-                  </Td>
-                </Tr>
-              )
-            })}
-          </TBody>
-        </Table>
+                      </Td>
+                    </Tr>
+                  )
+                })}
+              </TBody>
+            </Table>
+          )}
+        </>
       )}
     </div>
   )
@@ -278,6 +511,7 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
   const [errores, setErrores] = useState([])
   const [aviso, setAviso] = useState(null)
   const [confirmarSalida, setConfirmarSalida] = useState(false)
+  const [confirmarBorrarPreguntaClave, setConfirmarBorrarPreguntaClave] = useState(null)
   const arribaRef = useRef(null)
 
   const sucio = JSON.stringify(haciaApi(form)) !== base
@@ -330,8 +564,20 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
     setForm((f) => (f.preguntas.length >= MAX_PREGUNTAS ? f : { ...f, preguntas: [...f.preguntas, preguntaVacia()] }))
   }
 
+  function solicitarQuitarPregunta(indice) {
+    if (form.preguntas.length <= 1) return
+    const p = form.preguntas[indice]
+    const tieneTexto = Boolean(p.enunciado.trim() || p.opciones.some((o) => o.trim()))
+    if (tieneTexto) {
+      setConfirmarBorrarPreguntaClave(p.clave)
+    } else {
+      quitarPregunta(indice)
+    }
+  }
+
   function quitarPregunta(indice) {
-    setForm((f) => ({ ...f, preguntas: f.preguntas.filter((_, i) => i !== indice) }))
+    setConfirmarBorrarPreguntaClave(null)
+    setForm((f) => (f.preguntas.length <= 1 ? f : { ...f, preguntas: f.preguntas.filter((_, i) => i !== indice) }))
   }
 
   function mover(indice, delta) {
@@ -384,18 +630,24 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
   }
 
   return (
-    <form onSubmit={guardar} noValidate className="flex flex-col gap-6">
-      <div ref={arribaRef} className="flex flex-wrap items-center justify-between gap-3 scroll-mt-6">
-        <Button variant="ghost" onClick={volver}>
-          <ArrowLeft size={15} />
-          Volver a la lista
-        </Button>
-        <div className="flex items-center gap-3">
-          {sucio && <span className="text-xs text-ochre-700">Cambios sin guardar</span>}
-          <Button type="submit" disabled={guardando}>
-            {guardando ? 'Guardando...' : form.id ? 'Guardar cambios' : 'Crear cuestionario'}
-          </Button>
-        </div>
+    <form onSubmit={guardar} noValidate className="flex flex-col gap-6 max-w-3xl">
+      <div ref={arribaRef} className="scroll-mt-6">
+        <SubViewHeader
+          backLabel="Volver a cuestionarios"
+          onBack={volver}
+          title={form.id ? 'Editar cuestionario' : 'Nuevo cuestionario'}
+          badges={sucio ? <Badge tone="warning">Cambios sin guardar</Badge> : null}
+          subtitle={
+            form.id
+              ? 'Actualiza los datos generales, el enunciado o la opción correcta de cada pregunta.'
+              : 'Completa los datos generales y construye tus preguntas de opción múltiple.'
+          }
+          actions={
+            <Button type="submit" disabled={guardando}>
+              {guardando ? 'Guardando...' : 'Guardar cuestionario'}
+            </Button>
+          }
+        />
       </div>
 
       {confirmarSalida && (
@@ -426,30 +678,75 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
         </Notice>
       )}
 
-      <Card title={form.id ? 'Datos del cuestionario' : 'Nuevo cuestionario'}>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <Card title="Datos generales">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <Field label="Título" className="sm:col-span-2">
-            <Input type="text" maxLength={MAX_TITULO} value={form.titulo} onChange={campo('titulo')} />
+            <Input
+              type="text"
+              maxLength={MAX_TITULO}
+              value={form.titulo}
+              onChange={campo('titulo')}
+              placeholder="Ej. Diagnóstico de consultas SQL"
+            />
           </Field>
-          <Field label="Materia (opcional)">
-            <Input type="text" value={form.materia} onChange={campo('materia')} placeholder="Ej: Matemáticas" />
+          <Field label="Materia (opcional)" className="sm:col-span-1">
+            <Input
+              type="text"
+              list="materias-comunes"
+              value={form.materia}
+              onChange={campo('materia')}
+              placeholder="Ej. Base de Datos"
+            />
           </Field>
-          <Field label="Descripción (opcional)" className="sm:col-span-2">
-            <Textarea value={form.descripcion} onChange={campo('descripcion')} className="min-h-16" />
+          <datalist id="materias-comunes">
+            {MATERIAS_COMUNES.map((m) => (
+              <option key={m} value={m} />
+            ))}
+          </datalist>
+          <Field label="Descripción (opcional)" className="sm:col-span-3">
+            <Textarea
+              value={form.descripcion}
+              onChange={campo('descripcion')}
+              placeholder="Breve resumen del objetivo o contenido de este cuestionario..."
+              className="min-h-16"
+            />
           </Field>
         </div>
       </Card>
 
       <section className="flex flex-col gap-4">
-        <h2 className="text-base font-semibold text-ink tnum">
-          Preguntas ({form.preguntas.length} de {MAX_PREGUNTAS})
-        </h2>
+        <div className="flex flex-col gap-1">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="text-base font-semibold text-ink tnum">
+              Preguntas ({form.preguntas.length})
+            </h3>
+            <span className="text-xs text-ink-faint tnum">Máximo {MAX_PREGUNTAS} preguntas</span>
+          </div>
+          <p className="text-xs text-ink-muted">
+            Haz clic en la letra (A, B, C o D) para marcar la respuesta correcta. Etiquetar el tema en cada pregunta
+            habilita los diagnósticos y recomendaciones por tema.
+          </p>
+        </div>
 
         {form.preguntas.map((p, i) => (
-          <Card key={p.clave} bodyClassName="p-5">
-            <div className="flex items-center justify-between gap-3">
-              <span className="font-display text-lg text-ink tnum">Pregunta {i + 1}</span>
-              <span className="flex items-center gap-1">
+          <Card key={p.clave} bodyClassName="p-0 gap-0">
+            <div className="bg-paper/70 border-b border-line px-5 py-3 flex flex-wrap items-center justify-between gap-3 rounded-t-lg">
+              <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+                <Badge tone="moss" className="tnum font-semibold shrink-0">
+                  Pregunta {i + 1}
+                </Badge>
+                <Input
+                  type="text"
+                  fullWidth={false}
+                  aria-label={`Tema de la pregunta ${i + 1}`}
+                  value={p.tema}
+                  onChange={(event) => cambiarPregunta(i, { tema: event.target.value })}
+                  placeholder="Tema (ej. JOINs, Ecuaciones)"
+                  className="w-52 sm:w-64 py-1.5 text-xs bg-surface"
+                />
+              </div>
+
+              <span className="flex flex-wrap items-center gap-1 shrink-0">
                 <Button variant="ghost" size="sm" onClick={() => mover(i, -1)} disabled={i === 0} aria-label="Subir pregunta">
                   <ArrowUp size={14} />
                 </Button>
@@ -462,70 +759,134 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
                 >
                   <ArrowDown size={14} />
                 </Button>
-                <Button variant="ghost" size="sm" onClick={() => quitarPregunta(i)} aria-label="Eliminar pregunta">
-                  <Trash2 size={14} />
-                  Eliminar
-                </Button>
-              </span>
-            </div>
-
-            <Field label="Enunciado">
-              <Textarea
-                value={p.enunciado}
-                onChange={(event) => cambiarPregunta(i, { enunciado: event.target.value })}
-                className="min-h-16"
-              />
-            </Field>
-
-            <fieldset className="flex flex-col gap-2">
-              <legend className="text-sm font-medium text-ink mb-1">Opciones (marca la correcta)</legend>
-              {p.opciones.map((opcion, j) => (
-                <div key={j} className="flex items-center gap-2.5">
-                  <input
-                    type="radio"
-                    name={`correcta-${p.clave}`}
-                    checked={p.correcta_index === j}
-                    onChange={() => cambiarPregunta(i, { correcta_index: j })}
-                    aria-label={`Marcar la opción ${j + 1} como correcta`}
-                    className="accent-moss-500 shrink-0"
-                  />
-                  <Input
-                    type="text"
-                    aria-label={`Opción ${j + 1} de la pregunta ${i + 1}`}
-                    value={opcion}
-                    onChange={(event) => cambiarOpcion(i, j, event.target.value)}
-                    placeholder={`Opción ${j + 1}`}
-                  />
+                {confirmarBorrarPreguntaClave === p.clave ? (
+                  <span className="inline-flex items-center gap-1.5 ml-1">
+                    <span className="text-xs text-ink-muted">¿Eliminar?</span>
+                    <Button variant="danger" size="sm" onClick={() => quitarPregunta(i)}>
+                      Sí, eliminar
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={() => setConfirmarBorrarPreguntaClave(null)}>
+                      Cancelar
+                    </Button>
+                  </span>
+                ) : (
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => quitarOpcion(i, j)}
-                    disabled={p.opciones.length <= MIN_OPCIONES}
-                    aria-label={`Quitar la opción ${j + 1}`}
+                    disabled={form.preguntas.length <= 1}
+                    onClick={() => solicitarQuitarPregunta(i)}
+                    aria-label="Eliminar pregunta"
                   >
-                    <X size={14} />
+                    <Trash2 size={14} />
+                    Eliminar
                   </Button>
-                </div>
-              ))}
-              <div>
-                <Button variant="secondary" size="sm" onClick={() => agregarOpcion(i)} disabled={p.opciones.length >= MAX_OPCIONES}>
-                  <Plus size={13} />
-                  Agregar opción
-                </Button>
-              </div>
-            </fieldset>
+                )}
+              </span>
+            </div>
 
-            <Field label="Tema (opcional)" help="Se usa para recomendar qué repasar a cada estudiante.">
-              <Input type="text" value={p.tema} onChange={(event) => cambiarPregunta(i, { tema: event.target.value })} />
-            </Field>
+            <div className="p-5 flex flex-col gap-4">
+              <Field label="Enunciado">
+                <Textarea
+                  value={p.enunciado}
+                  onChange={(event) => cambiarPregunta(i, { enunciado: event.target.value })}
+                  placeholder="Escribe aquí la pregunta que verán los estudiantes..."
+                  className="min-h-16"
+                />
+              </Field>
+
+              <fieldset className="flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <legend className="text-sm font-medium text-ink">Opciones de respuesta</legend>
+                  <span className="text-xs text-ink-faint tnum">
+                    {p.opciones.length} de {MAX_OPCIONES}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {p.opciones.map((opcion, j) => {
+                    const letra = LETRAS_OPCION[j] || String(j + 1)
+                    const esCorrecta = p.correcta_index === j
+                    return (
+                      <div
+                        key={j}
+                        className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 transition-colors ${
+                          esCorrecta
+                            ? 'border-moss-400 bg-moss-50/70 ring-1 ring-moss-300/60'
+                            : 'border-line-strong bg-surface hover:border-ink-faint'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => cambiarPregunta(i, { correcta_index: j })}
+                          aria-pressed={esCorrecta}
+                          aria-label={`Marcar la opción ${letra} como correcta`}
+                          title={esCorrecta ? 'Respuesta correcta' : `Marcar ${letra} como correcta`}
+                          className={`w-7 h-7 rounded-md text-xs font-semibold flex items-center justify-center shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                            esCorrecta
+                              ? 'bg-moss-500 text-white'
+                              : 'bg-paper border border-line-strong text-ink-muted hover:border-moss-400 hover:text-moss-700'
+                          }`}
+                        >
+                          {letra}
+                        </button>
+
+                        <input
+                          type="text"
+                          aria-label={`Opción ${letra} de la pregunta ${i + 1}`}
+                          value={opcion}
+                          onChange={(event) => cambiarOpcion(i, j, event.target.value)}
+                          placeholder={`Opción ${letra}`}
+                          className="flex-1 min-w-0 bg-transparent text-sm text-ink placeholder:text-ink-faint focus:outline-none"
+                        />
+
+                        {esCorrecta && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-moss-100 text-moss-800 px-1.5 py-0.5 text-[11px] font-medium shrink-0">
+                            <CheckCircle2 size={12} aria-hidden="true" />
+                            Correcta
+                          </span>
+                        )}
+
+                        {p.opciones.length > MIN_OPCIONES && (
+                          <button
+                            type="button"
+                            onClick={() => quitarOpcion(i, j)}
+                            aria-label={`Quitar la opción ${letra}`}
+                            className="p-1 text-ink-faint hover:text-danger rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 shrink-0"
+                          >
+                            <X size={14} />
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {p.opciones.length < MAX_OPCIONES && (
+                  <div>
+                    <Button variant="ghost" size="sm" onClick={() => agregarOpcion(i)}>
+                      <Plus size={13} />
+                      Añadir opción
+                    </Button>
+                  </div>
+                )}
+              </fieldset>
+            </div>
           </Card>
         ))}
 
-        <div>
+        <div className="border-t border-line pt-4 flex flex-wrap items-center justify-between gap-3">
           <Button variant="secondary" onClick={agregarPregunta} disabled={form.preguntas.length >= MAX_PREGUNTAS}>
             <Plus size={15} />
             Agregar pregunta
           </Button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button variant="secondary" onClick={volver} disabled={guardando}>
+              Cancelar
+            </Button>
+            <Button type="submit" disabled={guardando}>
+              {guardando ? 'Guardando...' : 'Guardar cuestionario'}
+            </Button>
+          </div>
         </div>
       </section>
     </form>

@@ -1,11 +1,15 @@
 // Fetch wrapper: base URL, sesión (token + rol + datos de cuenta) y descargas autenticadas.
 
-// Configurable por entorno (frontend/.env, variable VITE_API_BASE) en vez de quedar
-// quemada en el código fuente.
-export const API_BASE = import.meta.env.VITE_API_BASE || 'http://127.0.0.1:8000'
+// Configurable por entorno (frontend/.env, variable VITE_API_BASE).
+// Vacío por defecto: usa el mismo origen (producción servida por FastAPI o proxy de Vite en desarrollo).
+export const API_BASE = (import.meta.env.VITE_API_BASE || '').trim().replace(/\/+$/, '')
 
-// URL base de WebSocket derivada de API_BASE (http -> ws, https -> wss).
-export const WS_BASE = API_BASE.replace(/^http/i, 'ws')
+// URL base de WebSocket derivada de API_BASE (http -> ws, https -> wss) o del host actual.
+export const WS_BASE = /^https?:\/\//i.test(API_BASE)
+  ? API_BASE.replace(/^http/i, 'ws')
+  : typeof window !== 'undefined'
+    ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`
+    : ''
 
 const SESSION_KEY = 'authSession'
 
@@ -141,11 +145,29 @@ export async function cambiarPassword(token, passwordActual, passwordNueva, onSe
   if (!response.ok) throw new Error(await mensajeDeError(response, 'No se pudo cambiar la contraseña.'))
 }
 
-// Copia texto al portapapeles. Devuelve true si funcionó.
+// Copia texto al portapapeles con respaldo para entornos sin HTTPS (LAN). Devuelve true si funcionó.
 export async function copiarTexto(texto) {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(texto)
+      return true
+    } catch {
+      // Fallback debajo si el navegador bloquea Clipboard API (ej. HTTP en red local).
+    }
+  }
+  if (typeof document === 'undefined') return false
   try {
-    await navigator.clipboard.writeText(texto)
-    return true
+    const area = document.createElement('textarea')
+    area.value = texto
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    area.style.pointerEvents = 'none'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
   } catch {
     return false
   }

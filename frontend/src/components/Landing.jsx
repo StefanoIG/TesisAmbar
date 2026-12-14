@@ -7,7 +7,7 @@ export default function Landing({ onSesion }) {
     <div className="min-h-screen bg-paper text-ink flex flex-col">
       <header className="px-5 md:px-10 py-5 border-b border-line bg-surface">
         <p className="font-display text-lg font-medium tracking-tight leading-tight">Agente Educativo</p>
-        <p className="text-xs text-ink-muted mt-0.5">Prototipo de tesis · ULEAM</p>
+        <p className="text-xs text-ink-muted mt-0.5">Plataforma educativa · ULEAM</p>
       </header>
 
       <main className="flex-1 px-5 py-10 md:py-16">

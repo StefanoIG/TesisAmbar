@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, ChevronDown, ChevronRight, KeyRound } from 'lucide-react'
 import { API_BASE, enviarJson, formatearFecha, pedirJson } from '../api.js'
 import Spinner from './Spinner.jsx'
-import { Badge, Button, Card, Chip, CopyButton, EmptyState, Field, Input, Notice, Switch, Table, THead, Th, TBody, Tr, Td } from './ui'
+import { Badge, Button, Card, Chip, CopyButton, EmptyState, Field, FormFooter, Input, Notice, Switch, Table, THead, Th, TBody, Tr, Td } from './ui'
 
 const TTL_PRESETS = [
   { label: '24 horas', horas: 24 },
@@ -14,8 +14,8 @@ export default function IntegracionesPanel({ sesion, onSesionExpirada }) {
   return (
     <div className="flex flex-col gap-6">
       <Notice tone="warning" icon={AlertTriangle}>
-        Interfaces preparadas para recibir resultados de plataformas externas. Las APIs oficiales (p. ej. Kahoot Results API)
-        requieren planes de pago; por eso están desactivadas por defecto.
+        Interfaces listas para recibir calificaciones automáticamente desde plataformas externas. Las APIs oficiales
+        (p. ej. Kahoot Results API) requieren planes de pago; por eso permanecen desactivadas hasta que las habilites.
       </Notice>
       <Plataformas sesion={sesion} onSesionExpirada={onSesionExpirada} />
       <Tokens sesion={sesion} onSesionExpirada={onSesionExpirada} />
@@ -67,10 +67,11 @@ function Plataformas({ sesion, onSesionExpirada }) {
 
 function TarjetaPlataforma({ p, guardando, onCambiar }) {
   const [abierto, setAbierto] = useState(false)
-  const url = `${API_BASE}${p.endpoint}`
+  const origen = API_BASE || (typeof window !== 'undefined' ? window.location.origin : '')
+  const url = `${origen}${p.endpoint}`
   const Chevron = abierto ? ChevronDown : ChevronRight
   return (
-    <Card bodyClassName="p-6">
+    <Card bodyClassName="px-6 py-5 gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="font-display text-xl font-medium text-ink">{p.nombre}</h3>
@@ -84,15 +85,20 @@ function TarjetaPlataforma({ p, guardando, onCambiar }) {
         </div>
       </div>
 
-      <div className="flex flex-col gap-1.5 -mt-2">
-        <span className="text-xs font-medium text-ink-muted uppercase tracking-wide">Endpoint (POST, header X-Role-Token)</span>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs font-medium text-ink-muted uppercase tracking-wide">
+          Dirección de recepción (POST · encabezado X-Role-Token)
+        </span>
+        <p className="text-xs text-ink-muted">
+          Configura esta dirección en el servicio externo que enviará los puntajes de los estudiantes.
+        </p>
         <div className="flex flex-wrap items-center gap-2">
           <code className="font-mono text-xs bg-paper border border-line rounded-md px-2.5 py-1.5 break-all">{url}</code>
-          <CopyButton texto={url} label={`Copiar endpoint de ${p.nombre}`} />
+          <CopyButton texto={url} label={`Copiar dirección de ${p.nombre}`} />
         </div>
       </div>
 
-      <div className="-mt-2">
+      <div>
         <button
           type="button"
           aria-expanded={abierto}
@@ -100,7 +106,7 @@ function TarjetaPlataforma({ p, guardando, onCambiar }) {
           className="inline-flex items-center gap-1 text-sm font-medium text-ink-muted hover:text-ink rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
         >
           <Chevron size={15} />
-          Formato del payload
+          Ver estructura de datos esperada (JSON)
         </button>
         {abierto && (
           <pre className="mt-2 font-mono text-xs bg-paper border border-line rounded-lg p-4 overflow-x-auto">
@@ -109,7 +115,7 @@ function TarjetaPlataforma({ p, guardando, onCambiar }) {
         )}
       </div>
 
-      {p.nota && <p className="text-sm text-ink-muted -mt-2">{p.nota}</p>}
+      {p.nota && <p className="text-sm text-ink-muted">{p.nota}</p>}
     </Card>
   )
 }
@@ -128,6 +134,7 @@ function Tokens({ sesion, onSesionExpirada }) {
   const [creando, setCreando] = useState(false)
   const [generado, setGenerado] = useState(null)
   const [confirmando, setConfirmando] = useState(null)
+  const [revocandoId, setRevocandoId] = useState(null)
 
   const cargar = useCallback(async () => {
     try {
@@ -150,7 +157,7 @@ function Tokens({ sesion, onSesionExpirada }) {
     try {
       setGenerado(await enviarJson('POST', '/admin/integraciones/tokens', { label: label.trim(), ttl_horas: Number(horas) }, sesion, onSesionExpirada, 'No se pudo crear el token.'))
       setLabel('')
-      cargar()
+      await cargar()
     } catch (err) {
       setError(err.message)
     } finally {
@@ -159,40 +166,63 @@ function Tokens({ sesion, onSesionExpirada }) {
   }
 
   async function revocar(id) {
+    setRevocandoId(id)
     setError('')
     try {
       await enviarJson('PATCH', `/admin/integraciones/tokens/${id}`, { revocado: true }, sesion, onSesionExpirada, 'No se pudo revocar el token.')
       setConfirmando(null)
-      cargar()
+      await cargar()
     } catch (err) {
       setError(err.message)
+    } finally {
+      setRevocandoId(null)
     }
   }
 
   return (
-    <Card title="Tokens de integración" icon={KeyRound} description="El servicio que reenvíe resultados envía el token en el header X-Role-Token.">
-      <form onSubmit={crear} noValidate className="flex flex-col gap-4 max-w-md">
-        <Field label="Nombre del token">
-          <Input type="text" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Ej. Servicio intermedio Kahoot" />
+    <Card
+      title="Claves de acceso (tokens)"
+      icon={KeyRound}
+      description="Genera una clave temporal para autorizar a servicios externos a enviar resultados. El servicio debe incluirla en el encabezado X-Role-Token."
+    >
+      <form onSubmit={crear} noValidate className="flex flex-col gap-4 max-w-2xl">
+        <Field label="Nombre identificativo">
+          <Input
+            type="text"
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="Ej. Conector Kahoot semestre 2026-1"
+            disabled={creando}
+          />
         </Field>
         <div className="flex flex-col gap-1.5">
-          <span className="text-sm font-medium text-ink">Duración</span>
+          <span className="text-sm font-medium text-ink">Vigencia</span>
           <div className="flex flex-wrap items-center gap-2">
             {TTL_PRESETS.map((preset) => (
-              <Chip key={preset.horas} active={Number(horas) === preset.horas} onClick={() => setHoras(preset.horas)}>
+              <Chip key={preset.horas} active={Number(horas) === preset.horas} disabled={creando} onClick={() => setHoras(preset.horas)}>
                 {preset.label}
               </Chip>
             ))}
-            <Input type="number" min="1" aria-label="Duración en horas" value={horas} onChange={(e) => setHoras(e.target.value)} className="!w-24" />
+            <Input
+              type="number"
+              min="1"
+              fullWidth={false}
+              aria-label="Duración en horas"
+              value={horas}
+              disabled={creando}
+              onChange={(e) => setHoras(e.target.value)}
+              className="w-24"
+            />
             <span className="text-xs text-ink-muted">horas</span>
           </div>
         </div>
-        <Button type="submit" size="lg" disabled={creando}>
-          {creando ? 'Generando...' : 'Generar token'}
-        </Button>
+        {error && <Notice tone="danger">{error}</Notice>}
+        <FormFooter>
+          <Button type="submit" disabled={creando}>
+            {creando ? 'Generando...' : 'Generar token'}
+          </Button>
+        </FormFooter>
       </form>
-
-      {error && <Notice tone="danger">{error}</Notice>}
 
       {generado && (
         <div className="border border-ochre/40 bg-ochre-50 rounded-lg p-4 flex flex-col gap-3" role="status">
@@ -213,7 +243,7 @@ function Tokens({ sesion, onSesionExpirada }) {
       )}
 
       {!tokens && !error && <Spinner label="Cargando tokens..." />}
-      {tokens && tokens.length === 0 && <EmptyState>Todavía no hay tokens.</EmptyState>}
+      {tokens && tokens.length === 0 && <EmptyState>Todavía no hay tokens generados.</EmptyState>}
       {tokens && tokens.length > 0 && (
         <Table>
           <THead>
@@ -226,6 +256,7 @@ function Tokens({ sesion, onSesionExpirada }) {
           <TBody>
             {tokens.map((t) => {
               const estado = estadoToken(t)
+              const revocando = revocandoId === t.id
               return (
                 <Tr key={t.id}>
                   <Td className="font-medium">{t.label}</Td>
@@ -235,13 +266,13 @@ function Tokens({ sesion, onSesionExpirada }) {
                     <Badge tone={estado.tono}>{estado.texto}</Badge>
                   </Td>
                   <Td align="right">
-                    {t.revocado ? null : confirmando === t.id ? (
+                    {t.revocado || t.expirado ? null : confirmando === t.id ? (
                       <span className="inline-flex items-center gap-2">
                         <span className="text-xs text-ink-muted">¿Revocar?</span>
-                        <Button variant="danger" size="sm" onClick={() => revocar(t.id)}>
-                          Sí, revocar
+                        <Button variant="danger" size="sm" disabled={revocando} onClick={() => revocar(t.id)}>
+                          {revocando ? 'Revocando...' : 'Sí, revocar'}
                         </Button>
-                        <Button variant="secondary" size="sm" onClick={() => setConfirmando(null)}>
+                        <Button variant="secondary" size="sm" disabled={revocando} onClick={() => setConfirmando(null)}>
                           Cancelar
                         </Button>
                       </span>

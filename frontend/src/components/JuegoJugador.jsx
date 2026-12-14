@@ -1,19 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CheckCircle2, XCircle, WifiOff } from 'lucide-react'
-import { API_BASE, WS_BASE, obtenerJugadorToken, guardarJugadorToken } from '../api.js'
-import { useCuentaRegresiva, OPCIONES_JUEGO, LETRAS_OPCION } from '../hooks.js'
+import { ArrowLeft, CheckCircle2, LogOut, UserPlus, WifiOff, XCircle } from 'lucide-react'
+import { API_BASE, WS_BASE, guardarJugadorToken, obtenerJugadorToken } from '../api.js'
+import { LETRAS_OPCION, OPCIONES_JUEGO, useCuentaRegresiva } from '../hooks.js'
 import AuthCard from './AuthCard.jsx'
+import PinJoin from './PinJoin.jsx'
 import Spinner from './Spinner.jsx'
 import { Button, Field, Input, Notice } from './ui'
 
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 10000]
 const MAX_REINTENTOS = 8
 
-export default function JuegoJugador({ pin, sesion, onSesion }) {
+function limpiarJugadorToken(pin) {
+  try {
+    sessionStorage.removeItem(`jugadorToken:${pin}`)
+  } catch {
+    // ignore
+  }
+}
+
+export default function JuegoJugador({ pin, sesion, onSesion, onLogout }) {
   // cargando | no_existe | terminada | formulario | conectando | jugando
   const [fase, setFase] = useState('cargando')
-  const [info, setInfo] = useState(null) // { titulo, permitir_invitados }
+  const [info, setInfo] = useState(null) // { titulo, permitir_invitados, curso_nombre }
   const [apodo, setApodo] = useState('')
+  const [apodoConfirmado, setApodoConfirmado] = useState('')
   const [identificado, setIdentificado] = useState(false)
   const [errorForm, setErrorForm] = useState('')
   const [reconectando, setReconectando] = useState(false)
@@ -31,6 +41,7 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
   const timerRef = useRef(null)
   const intentosRef = useRef(0)
   const cerradoRef = useRef(false) // true = no reconectar (unmount, 1008 o fin de partida)
+  const autoReconexionRef = useRef(false)
   const datosRef = useRef({ apodo: '', token: null })
 
   const esEstudiante = sesion?.role === 'estudiante'
@@ -41,39 +52,6 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
       setApodo((actual) => actual || sesion.nombre.trim().split(/\s+/)[0].slice(0, 20))
     }
   }, [esEstudiante, sesion?.nombre])
-
-  useEffect(() => {
-    cerradoRef.current = false
-    let cancelado = false
-    async function verificar() {
-      try {
-        const response = await fetch(`${API_BASE}/juegos/${encodeURIComponent(pin)}`)
-        if (!response.ok) throw new Error()
-        const data = await response.json()
-        if (cancelado) return
-        setInfo({
-          titulo: data.titulo || '',
-          permitir_invitados: !!data.permitir_invitados,
-          curso_nombre: data.curso_nombre || '',
-        })
-        if (!data.existe) setFase('no_existe')
-        else if (data.estado === 'terminado') setFase('terminada')
-        else setFase('formulario')
-      } catch {
-        if (!cancelado) {
-          setErrorForm('No pudimos conectarnos con el servidor. Prueba de nuevo en unos segundos.')
-          setFase('formulario')
-        }
-      }
-    }
-    verificar()
-    return () => {
-      cancelado = true
-      cerradoRef.current = true
-      clearTimeout(timerRef.current)
-      if (wsRef.current) wsRef.current.close()
-    }
-  }, [pin])
 
   const aplicarPregunta = useCallback((p) => {
     setPregunta(p)
@@ -87,16 +65,25 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
   const manejarMensaje = useCallback(
     (msg) => {
       switch (msg.tipo) {
-        case 'bienvenida':
+        case 'bienvenida': {
+          autoReconexionRef.current = false
           guardarJugadorToken(pin, msg.jugador_token)
+          const nombreFinal = msg.apodo || datosRef.current.apodo
+          datosRef.current.apodo = nombreFinal
+          setApodoConfirmado(nombreFinal)
           intentosRef.current = 0
           setReconectando(false)
+          setErrorForm('')
           setFase('jugando')
           break
+        }
         case 'estado':
           setEstado(msg.estado)
           setRanking(msg.ranking || [])
-          if (msg.estado === 'terminado') setTerminada(true)
+          if (msg.estado === 'terminado') {
+            setTerminada(true)
+            limpiarJugadorToken(pin)
+          }
           if (msg.pregunta) aplicarPregunta(msg.pregunta)
           else {
             setPregunta(null)
@@ -115,14 +102,21 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
             setEstado('terminado')
             setDeadline(null)
             cerradoRef.current = true
+            limpiarJugadorToken(pin)
           } else if (msg.correcta_index !== undefined) {
             setCierre({ correcta_index: msg.correcta_index, pregunta_index: msg.pregunta_index })
             setDeadline(null)
           }
           break
         case 'error':
-          setErrorForm(msg.mensaje || 'Ocurrió un error.')
           cerradoRef.current = true
+          if (autoReconexionRef.current) {
+            autoReconexionRef.current = false
+            limpiarJugadorToken(pin)
+            setFase('formulario')
+          } else {
+            setErrorForm(msg.mensaje || 'Ocurrió un error.')
+          }
           break
         default:
           break
@@ -156,6 +150,10 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
       if (wsRef.current !== ws) return
       if (cerradoRef.current || event.code === 1008 || event.code === 1000) {
         setReconectando(false)
+        if (autoReconexionRef.current) {
+          autoReconexionRef.current = false
+          limpiarJugadorToken(pin)
+        }
         setFase((faseActual) => (faseActual === 'conectando' ? 'formulario' : faseActual))
         return
       }
@@ -175,6 +173,54 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
     }
   }, [pin, manejarMensaje])
 
+  useEffect(() => {
+    cerradoRef.current = false
+    let cancelado = false
+    async function verificar() {
+      try {
+        const response = await fetch(`${API_BASE}/juegos/${encodeURIComponent(pin)}`)
+        if (!response.ok) throw new Error()
+        const data = await response.json()
+        if (cancelado) return
+        setInfo({
+          titulo: data.titulo || '',
+          permitir_invitados: !!data.permitir_invitados,
+          curso_nombre: data.curso_nombre || '',
+        })
+        if (!data.existe) {
+          limpiarJugadorToken(pin)
+          setFase('no_existe')
+        } else if (data.estado === 'terminado') {
+          limpiarJugadorToken(pin)
+          setFase('terminada')
+        } else if (obtenerJugadorToken(pin)) {
+          // Intento automático de reconexión tras recarga de página.
+          autoReconexionRef.current = true
+          const token = sesion?.role === 'estudiante' ? sesion.token : null
+          setIdentificado(!!token)
+          datosRef.current = { apodo: '', token }
+          setFase('conectando')
+          conectar()
+        } else {
+          setFase('formulario')
+        }
+      } catch {
+        if (!cancelado) {
+          setErrorForm('No pudimos conectarnos con el servidor. Prueba de nuevo en unos segundos.')
+          setFase('formulario')
+        }
+      }
+    }
+    verificar()
+    return () => {
+      cancelado = true
+      cerradoRef.current = true
+      clearTimeout(timerRef.current)
+      if (wsRef.current) wsRef.current.close()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pin])
+
   function unirse(comoInvitado) {
     const apodoLimpio = apodo.trim()
     if (!apodoLimpio) {
@@ -182,30 +228,42 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
       return
     }
     setErrorForm('')
+    autoReconexionRef.current = false
     const token = !comoInvitado && esEstudiante ? sesion.token : null
     setIdentificado(!!token)
     datosRef.current = { apodo: apodoLimpio, token }
+    setApodoConfirmado(apodoLimpio)
     cerradoRef.current = false
     intentosRef.current = 0
     setFase('conectando')
     conectar()
   }
 
-  function responder(opcionIndex) {
-    const ws = wsRef.current
-    if (respondio || cierre || !ws || ws.readyState !== WebSocket.OPEN) return
-    ws.send(JSON.stringify({ tipo: 'responder', opcion_index: opcionIndex }))
-    setRespondio(true)
-    setMiOpcion(opcionIndex)
-  }
+  const responder = useCallback(
+    (opcionIndex) => {
+      const ws = wsRef.current
+      if (respondio || cierre || !ws || ws.readyState !== WebSocket.OPEN) return
+      ws.send(JSON.stringify({ tipo: 'responder', opcion_index: opcionIndex }))
+      setRespondio(true)
+      setMiOpcion(opcionIndex)
+    },
+    [respondio, cierre]
+  )
+
+  const sesionExpiradaEnError = esEstudiante && /sesi[oó]n|inicia sesi[oó]n|expir/i.test(errorForm)
 
   return (
     <div className="min-h-screen bg-paper text-ink flex flex-col">
       <header className="px-5 md:px-8 py-4 flex items-center justify-between border-b border-line bg-surface">
-        <div>
-          <p className="font-display text-lg font-medium tracking-tight leading-tight">Agente Educativo</p>
-          <p className="text-xs text-ink-muted">Prototipo de tesis · ULEAM</p>
-        </div>
+        <a
+          href="/"
+          className="rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
+        >
+          <p className="font-display text-lg font-medium tracking-tight leading-tight text-ink hover:text-moss-700 transition-colors">
+            Agente Educativo
+          </p>
+          <p className="text-xs text-ink-muted">Plataforma educativa · ULEAM</p>
+        </a>
         <div className="text-right">
           {info?.titulo && <p className="text-xs text-ink-muted max-w-48 truncate mb-0.5">{info.titulo}</p>}
           <p className="text-xs font-medium text-ink-muted uppercase tracking-wide">PIN</p>
@@ -230,11 +288,17 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
         {fase === 'cargando' && <Spinner label="Buscando la partida..." size="lg" />}
 
         {fase === 'no_existe' && (
-          <Mensaje titulo="Esa partida no existe" texto="Revisa el PIN o pídele el enlace de nuevo a tu docente." />
+          <MensajeConAcciones
+            titulo="Esa partida no existe"
+            texto="Revisa el PIN o pídele el enlace de nuevo a tu docente."
+          />
         )}
 
         {fase === 'terminada' && (
-          <Mensaje titulo="Esta partida ya terminó" texto="Pide a tu docente que arme una nueva." />
+          <MensajeConAcciones
+            titulo="Esta partida ya terminó"
+            texto="Pide a tu docente que inicie una nueva partida o prueba con otro PIN."
+          />
         )}
 
         {(fase === 'formulario' || fase === 'conectando') && (
@@ -245,7 +309,7 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
               {info?.curso_nombre && (
                 <p className="text-sm text-ink-muted mt-1.5">
                   Curso: <span className="font-medium text-ink">{info.curso_nombre}</span>
-                  {!esEstudiante && ' · solo para estudiantes matriculados'}
+                  {!esEstudiante && !info?.permitir_invitados && ' · solo para estudiantes matriculados'}
                 </p>
               )}
             </div>
@@ -274,7 +338,7 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
                 </Field>
                 {errorForm && (
                   <Notice tone="danger">
-                    {errorForm}
+                    <p>{errorForm}</p>
                     {/matriculado/i.test(errorForm) && (
                       <span className="block mt-1">
                         Únete al curso con su código desde{' '}
@@ -283,6 +347,21 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
                         </a>
                         .
                       </span>
+                    )}
+                    {sesionExpiradaEnError && onLogout && (
+                      <div className="mt-2">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={async () => {
+                            await onLogout()
+                            setErrorForm('')
+                          }}
+                        >
+                          <LogOut size={13} />
+                          Cerrar sesión e ingresar de nuevo
+                        </Button>
+                      </div>
                     )}
                   </Notice>
                 )}
@@ -296,9 +375,18 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
               <>
                 {sesion && (
                   <Notice tone="warning">
-                    Tu sesión es de {sesion.role === 'admin' ? 'administrador' : 'docente'}, y esa cuenta no puede jugar. Usa una
-                    cuenta de estudiante
-                    {info?.permitir_invitados ? ' o entra como invitado' : ''}.
+                    <div className="flex flex-col gap-2.5">
+                      <p>
+                        Tu sesión es de {sesion.role === 'admin' ? 'administrador' : 'docente'}, y esa cuenta no puede jugar.
+                        Usa una cuenta de estudiante{info?.permitir_invitados ? ' o entra como invitado' : ''}.
+                      </p>
+                      <div>
+                        <Button variant="secondary" size="sm" onClick={() => window.location.assign('/?tab=panel')}>
+                          <ArrowLeft size={13} />
+                          Volver a mi panel
+                        </Button>
+                      </div>
+                    </div>
                   </Notice>
                 )}
                 {!sesion && (
@@ -329,8 +417,11 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
                     </Field>
                     {errorForm && <Notice tone="danger">{errorForm}</Notice>}
                     <Button type="submit" variant="secondary" size="lg" disabled={fase === 'conectando'}>
-                      {fase === 'conectando' ? 'Entrando...' : 'Entrar como invitado (no se guarda tu resultado)'}
+                      {fase === 'conectando' ? 'Entrando...' : 'Entrar como invitado'}
                     </Button>
+                    <p className="text-xs text-ink-muted text-center -mt-1">
+                      Como invitado, tu resultado no se guarda en tu progreso.
+                    </p>
                   </form>
                 )}
                 {!info?.permitir_invitados && errorForm && <Notice tone="danger">{errorForm}</Notice>}
@@ -341,7 +432,7 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
 
         {fase === 'jugando' && (
           <Partida
-            apodo={datosRef.current.apodo}
+            apodo={apodoConfirmado || datosRef.current.apodo}
             estado={estado}
             pregunta={pregunta}
             deadline={deadline}
@@ -360,17 +451,51 @@ export default function JuegoJugador({ pin, sesion, onSesion }) {
   )
 }
 
-function Mensaje({ titulo, texto }) {
+function MensajeConAcciones({ titulo, texto }) {
+  const [mostrarPin, setMostrarPin] = useState(false)
   return (
-    <div className="text-center max-w-sm">
-      <h1 className="font-display text-2xl font-medium mb-2">{titulo}</h1>
-      <p className="text-sm text-ink-muted">{texto}</p>
+    <div className="bg-surface border border-line rounded-lg p-8 text-center max-w-md w-full flex flex-col items-center gap-4">
+      <div>
+        <h1 className="font-display text-2xl font-medium mb-2">{titulo}</h1>
+        <p className="text-sm text-ink-muted">{texto}</p>
+      </div>
+      {mostrarPin ? (
+        <div className="w-full pt-1">
+          <PinJoin size="md" />
+        </div>
+      ) : (
+        <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+          <Button onClick={() => setMostrarPin(true)}>Probar otro PIN</Button>
+          <Button variant="secondary" onClick={() => window.location.assign('/')}>
+            <ArrowLeft size={14} />
+            Volver al inicio
+          </Button>
+        </div>
+      )}
     </div>
   )
 }
 
 function Partida({ apodo, estado, pregunta, deadline, respondio, miOpcion, cierre, ranking, terminada, identificado, errorMsg, onResponder }) {
   const segundos = useCuentaRegresiva(deadline)
+  const cerrada = !!cierre
+
+  // Atajos de teclado 1-4 para responder durante una pregunta abierta.
+  useEffect(() => {
+    if (!pregunta || respondio || cerrada || terminada || estado === 'terminado') return undefined
+    function onKeyDown(event) {
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      const tag = (event.target?.tagName || '').toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return
+      const idx = Number(event.key) - 1
+      if (Number.isInteger(idx) && idx >= 0 && idx < pregunta.opciones.length) {
+        event.preventDefault()
+        onResponder(idx)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [pregunta, respondio, cerrada, terminada, estado, onResponder])
 
   if (terminada || estado === 'terminado') {
     return <ResultadoFinal ranking={ranking} apodo={apodo} identificado={identificado} />
@@ -391,7 +516,6 @@ function Partida({ apodo, estado, pregunta, deadline, respondio, miOpcion, cierr
     )
   }
 
-  const cerrada = !!cierre
   const acerto = cerrada && miOpcion !== null && miOpcion === cierre.correcta_index
   const limite = pregunta.tiempo_limite
   const mostrarCuenta = !cerrada && segundos !== null
@@ -440,12 +564,23 @@ function Partida({ apodo, estado, pregunta, deadline, respondio, miOpcion, cierr
                 <span className="sr-only">{LETRAS_OPCION[i] || i + 1}: </span>
                 {opcion}
               </span>
+              {!respondio && !cerrada && (
+                <kbd className="hidden sm:inline-flex items-center justify-center w-6 h-6 rounded bg-black/15 text-xs font-mono shrink-0">
+                  {i + 1}
+                </kbd>
+              )}
               {esCorrecta && <CheckCircle2 size={22} className="shrink-0" />}
               {cerrada && esMia && !esCorrecta && <XCircle size={22} className="shrink-0" />}
             </button>
           )
         })}
       </div>
+
+      {!cerrada && !respondio && (
+        <p className="hidden sm:block text-center text-xs text-ink-faint">
+          También puedes responder con las teclas 1 a {pregunta.opciones.length}.
+        </p>
+      )}
 
       {!cerrada && respondio && (
         <p className="text-center text-sm text-ink-muted">Respuesta enviada. Esperando al resto...</p>
@@ -491,6 +626,7 @@ function Ranking({ ranking, apodo, inicio = 0 }) {
 }
 
 function ResultadoFinal({ ranking, apodo, identificado }) {
+  const [mostrarPin, setMostrarPin] = useState(false)
   const ordenado = [...ranking].sort((a, b) => b.puntaje - a.puntaje)
   const podio = ordenado.slice(0, 3)
   const miPuesto = ordenado.findIndex((j) => j.apodo === apodo) + 1
@@ -507,21 +643,47 @@ function ResultadoFinal({ ranking, apodo, identificado }) {
             <span className={`font-display text-4xl font-medium tnum w-10 ${i === 0 ? 'text-clay-600' : 'text-ink-faint'}`}>
               {i + 1}
             </span>
-            <span className={`flex-1 truncate text-lg ${jugador.apodo === apodo ? 'font-semibold' : ''}`}>{jugador.apodo}</span>
+            <span className={`flex-1 truncate text-lg ${jugador.apodo === apodo ? 'font-semibold text-moss-700' : ''}`}>
+              {jugador.apodo}
+            </span>
             <span className="font-display text-xl tnum">{jugador.puntaje} pts</span>
           </li>
         ))}
       </ol>
       {ordenado.length > 3 && <Ranking ranking={ordenado.slice(3)} apodo={apodo} inicio={3} />}
       {identificado ? (
-        <div className="flex flex-col items-center gap-3 text-center">
+        <div className="flex flex-col items-center gap-3 text-center w-full">
           <Notice tone="success" icon={CheckCircle2}>
             Tu resultado se guardó en tu progreso.
           </Notice>
-          <Button onClick={() => window.location.assign('/?tab=progreso')}>Ver mi progreso</Button>
+          <div className="flex flex-wrap justify-center gap-2.5">
+            <Button onClick={() => window.location.assign('/?tab=progreso')}>Ver mi progreso</Button>
+            <Button variant="secondary" onClick={() => setMostrarPin((v) => !v)}>
+              Probar otro PIN
+            </Button>
+          </div>
         </div>
       ) : (
-        <p className="text-sm text-ink-muted text-center">Jugaste como invitado: tu resultado no se guardó.</p>
+        <div className="flex flex-col items-center gap-3 text-center w-full">
+          <p className="text-sm text-ink-muted">Jugaste como invitado: tu resultado no se guardó.</p>
+          <div className="flex flex-wrap justify-center gap-2.5">
+            <Button onClick={() => window.location.assign('/')}>
+              <UserPlus size={15} />
+              Crear cuenta
+            </Button>
+            <Button variant="secondary" onClick={() => setMostrarPin((v) => !v)}>
+              Probar otro PIN
+            </Button>
+            <Button variant="ghost" onClick={() => window.location.assign('/')}>
+              Volver al inicio
+            </Button>
+          </div>
+        </div>
+      )}
+      {mostrarPin && (
+        <div className="w-full">
+          <PinJoin size="md" />
+        </div>
       )}
     </div>
   )

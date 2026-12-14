@@ -17,14 +17,14 @@ function leerGuardado() {
 }
 
 // Cursos activos del docente/admin + curso seleccionado (se recuerda en localStorage).
-// cursoId '' = "Todos los cursos". Si el curso guardado ya no existe, vuelve a ''.
+// cursoId '' = "Todos los cursos". Si el curso guardado ya no existe o fue archivado, vuelve a ''.
 export function useCursoFiltro(sesion, onSesionExpirada) {
   const [cursos, setCursos] = useState(null)
   const [cursoId, setCursoIdState] = useState(leerGuardado)
 
   useEffect(() => {
     let cancelado = false
-    pedirJson('/docente/cursos', sesion, onSesionExpirada, 'No se pudieron cargar los cursos.')
+    pedirJson('/docente/cursos?incluir_archivados=false', sesion, onSesionExpirada, 'No se pudieron cargar los cursos.')
       .then((data) => {
         if (cancelado) return
         setCursos(data)

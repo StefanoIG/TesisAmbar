@@ -1,10 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Copy, Play, SkipForward, Square, Users, Clock, CheckCircle2, WifiOff, Trophy } from 'lucide-react'
+import { CheckCircle2, Clock, Play, SkipForward, Square, Trophy, Users, WifiOff } from 'lucide-react'
 import { API_BASE, WS_BASE, fetchConSesion, mensajeDeError } from '../api.js'
-import { useCuentaRegresiva, OPCIONES_JUEGO, LETRAS_OPCION } from '../hooks.js'
+import { LETRAS_OPCION, OPCIONES_JUEGO, useCuentaRegresiva } from '../hooks.js'
+import { plural } from '../formatters.js'
 import Spinner from './Spinner.jsx'
 import CursoSelect, { useCursoFiltro } from './CursoSelect.jsx'
-import { Button, Card, EmptyState, Field, Input, Notice, Select, Table, THead, Th, TBody, Tr, Td } from './ui'
+import {
+  Button,
+  Card,
+  CopyButton,
+  EmptyState,
+  Field,
+  FormFooter,
+  Input,
+  Notice,
+  Select,
+  Table,
+  THead,
+  Th,
+  TBody,
+  Tr,
+  Td,
+  ToggleRow,
+} from './ui'
 
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 10000]
 const MAX_REINTENTOS = 8
@@ -28,7 +46,7 @@ function guardarJuego(juego) {
   }
 }
 
-export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistorial }) {
+export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistorial, onJuegoActivoChange }) {
   const [juego, setJuego] = useState(cargarJuegoGuardado) // { pin, link }
   const [cuestionarios, setCuestionarios] = useState(null)
   const [cuestionarioId, setCuestionarioId] = useState('')
@@ -37,6 +55,18 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
   const [creando, setCreando] = useState(false)
   const [msg, setMsg] = useState(null)
   const { cursos, cursoId, setCursoId } = useCursoFiltro(sesion, onSesionExpirada)
+
+  // Al elegir un curso específico, desmarcar "Permitir invitados" por defecto.
+  function cambiarCurso(nuevoCursoId) {
+    setCursoId(nuevoCursoId)
+    if (nuevoCursoId) setInvitados(false)
+  }
+
+  useEffect(() => {
+    if (!juego) onJuegoActivoChange?.(false)
+  }, [juego, onJuegoActivoChange])
+
+  useEffect(() => () => onJuegoActivoChange?.(false), [onJuegoActivoChange])
 
   useEffect(() => {
     if (juego) return undefined
@@ -106,11 +136,13 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
     guardarJuego(null)
     setJuego(null)
     setMsg(null)
+    onJuegoActivoChange?.(false)
   }
 
   if (!juego) {
     return (
       <Card
+        className="max-w-2xl"
         title="Nueva partida en vivo"
         description="Elige un cuestionario, comparte el PIN o el enlace con tus estudiantes y maneja las preguntas desde aquí."
       >
@@ -121,60 +153,75 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
           </EmptyState>
         )}
         {cuestionarios && cuestionarios.length > 0 && (
-          <form onSubmit={crearJuego} className="flex flex-col gap-4 max-w-md">
+          <form onSubmit={crearJuego} className="flex flex-col gap-5">
             <Field label="Cuestionario">
               <Select value={cuestionarioId} onChange={(event) => setCuestionarioId(event.target.value)}>
                 {cuestionarios.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.titulo} ({c.total_preguntas} {c.total_preguntas === 1 ? 'pregunta' : 'preguntas'})
+                    {c.titulo} ({plural(c.total_preguntas, 'pregunta', 'preguntas')})
                   </option>
                 ))}
               </Select>
             </Field>
-            <CursoSelect
-              cursos={cursos}
-              value={cursoId}
-              onChange={setCursoId}
-              label="Curso (opcional)"
-              todos="Sin curso"
-              help="Solo podrán unirse los estudiantes matriculados."
-            />
-            <Field label="Tiempo por pregunta (segundos)">
-              <Input
-                type="number"
-                min="5"
-                max="120"
-                value={tiempo}
-                onChange={(event) => setTiempo(event.target.value)}
-                className="!w-32"
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+              <CursoSelect
+                cursos={cursos}
+                value={cursoId}
+                onChange={cambiarCurso}
+                label="Curso (opcional)"
+                todos="Sin curso (abierto a todos)"
+                help="Restringe la entrada a estudiantes matriculados en el curso."
               />
-            </Field>
-            <div className="flex flex-col gap-1">
-              <label className="flex items-center gap-2 text-sm font-medium text-ink">
-                <input
-                  type="checkbox"
-                  checked={invitados}
-                  onChange={(event) => setInvitados(event.target.checked)}
-                  className="accent-moss-500"
+              <Field label="Segundos por pregunta" help="Entre 5 y 120 segundos.">
+                <Input
+                  type="number"
+                  min="5"
+                  max="120"
+                  value={tiempo}
+                  onChange={(event) => setTiempo(event.target.value)}
                 />
-                Permitir invitados
-              </label>
-              <p className="text-xs text-ink-muted">Los invitados no se evalúan: su resultado no se guarda en ningún progreso.</p>
+              </Field>
             </div>
-            <Button type="submit" size="lg" disabled={creando}>
-              {creando ? 'Creando...' : 'Crear partida'}
-            </Button>
+
+            <ToggleRow
+              label="Permitir invitados sin cuenta"
+              help={
+                cursoId
+                  ? 'Si lo activas, también podrán entrar invitados sin cuenta aunque el curso esté restringido. Sus resultados no se guardan.'
+                  : 'Los invitados participan en la partida pero su resultado no se guarda en ningún progreso.'
+              }
+              checked={invitados}
+              onChange={setInvitados}
+              disabled={creando}
+            />
+
+            {msg && <Notice tone={msg.ok ? 'success' : 'danger'}>{msg.texto}</Notice>}
+
+            <FormFooter>
+              <Button type="submit" disabled={creando}>
+                {creando ? 'Creando sala...' : 'Crear sala'}
+              </Button>
+            </FormFooter>
           </form>
         )}
-        {msg && <Notice tone={msg.ok ? 'success' : 'danger'}>{msg.texto}</Notice>}
       </Card>
     )
   }
 
-  return <ConsolaHost juego={juego} sesion={sesion} onNueva={nuevaPartida} onVerHistorial={onVerHistorial} />
+  return (
+    <ConsolaHost
+      juego={juego}
+      sesion={sesion}
+      onSesionExpirada={onSesionExpirada}
+      onNueva={nuevaPartida}
+      onVerHistorial={onVerHistorial}
+      onJuegoActivoChange={onJuegoActivoChange}
+    />
+  )
 }
 
-function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
+function ConsolaHost({ juego, sesion, onSesionExpirada, onNueva, onVerHistorial, onJuegoActivoChange }) {
   const { pin, link } = juego
   const enlace = `${window.location.origin}${link}`
 
@@ -187,18 +234,27 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
   const [ranking, setRanking] = useState([])
   const [conectado, setConectado] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
-  const [copiado, setCopiado] = useState(false)
   const [guardados, setGuardados] = useState(null)
+  const [confirmarTerminar, setConfirmarTerminar] = useState(false)
 
   const wsRef = useRef(null)
   const timerRef = useRef(null)
   const intentosRef = useRef(0)
   const cerradoRef = useRef(false)
+  const ultimoErrorRef = useRef('')
+
+  const terminado = estado === 'terminado'
+
+  useEffect(() => {
+    const activo = !terminado && !errorMsg
+    onJuegoActivoChange?.(activo)
+  }, [terminado, errorMsg, onJuegoActivoChange])
 
   const aplicarPregunta = useCallback((p) => {
     setPregunta(p)
     setCierre(null)
     setRespondieron([])
+    setConfirmarTerminar(false)
     setDeadline(Date.now() + (p.tiempo_restante ?? p.tiempo_limite) * 1000)
   }, [])
 
@@ -209,6 +265,9 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
           setEstado(msg.estado)
           setRanking(msg.ranking || [])
           setJugadores(msg.jugadores || [])
+          if (msg.estado === 'terminado') {
+            guardarJuego(null)
+          }
           if (msg.pregunta) aplicarPregunta(msg.pregunta)
           else {
             setPregunta(null)
@@ -241,17 +300,24 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
           if (msg.terminada) {
             setEstado('terminado')
             setDeadline(null)
+            setConfirmarTerminar(false)
             if (typeof msg.resultados_guardados === 'number') setGuardados(msg.resultados_guardados)
             cerradoRef.current = true
+            guardarJuego(null)
           } else if (msg.correcta_index !== undefined) {
             setCierre({ correcta_index: msg.correcta_index, pregunta_index: msg.pregunta_index })
             setDeadline(null)
           }
           break
-        case 'error':
-          setErrorMsg(msg.mensaje || 'Ocurrió un error.')
+        case 'error': {
+          const texto = msg.mensaje || 'Ocurrió un error.'
+          ultimoErrorRef.current = texto
+          setErrorMsg(texto)
+          setConfirmarTerminar(false)
           cerradoRef.current = true
+          guardarJuego(null)
           break
+        }
         default:
           break
       }
@@ -262,6 +328,7 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
   useEffect(() => {
     cerradoRef.current = false
     intentosRef.current = 0
+    ultimoErrorRef.current = ''
 
     function conectar() {
       const ws = new WebSocket(`${WS_BASE}/ws/juegos/${encodeURIComponent(pin)}/host?token=${encodeURIComponent(sesion.token)}`)
@@ -281,7 +348,14 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
       ws.onclose = (event) => {
         if (wsRef.current !== ws) return
         setConectado(false)
-        if (cerradoRef.current || event.code === 1008 || event.code === 1000) return
+        if (event.code === 1008) {
+          guardarJuego(null)
+          if (!ultimoErrorRef.current || /no autorizado|sesi[oó]n/i.test(ultimoErrorRef.current)) {
+            onSesionExpirada?.()
+          }
+          return
+        }
+        if (cerradoRef.current || event.code === 1000) return
         if (intentosRef.current >= MAX_REINTENTOS) {
           setErrorMsg('Se perdió la conexión con la partida. Recarga la página para reintentar.')
           return
@@ -300,33 +374,25 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
       clearTimeout(timerRef.current)
       if (wsRef.current) wsRef.current.close()
     }
-  }, [pin, sesion.token, manejarMensaje])
+  }, [pin, sesion.token, manejarMensaje, onSesionExpirada])
 
   function enviar(tipo) {
     const ws = wsRef.current
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ tipo }))
       if (tipo === 'siguiente_pregunta') {
-        // El backend no le reenvía la pregunta al host: reflejamos el avance localmente.
         setEstado('en_curso')
         setCierre(null)
         setRespondieron([])
+        setConfirmarTerminar(false)
+      }
+      if (tipo === 'terminar') {
+        setConfirmarTerminar(false)
       }
     }
   }
 
-  async function copiarEnlace() {
-    try {
-      await navigator.clipboard.writeText(enlace)
-      setCopiado(true)
-      setTimeout(() => setCopiado(false), 2000)
-    } catch {
-      setCopiado(false)
-    }
-  }
-
   const segundos = useCuentaRegresiva(deadline)
-  const terminado = estado === 'terminado'
   const ultimaCerrada = !!cierre && pregunta && pregunta.index + 1 >= pregunta.total
   const conectados = jugadores.filter((j) => j.conectado)
   const ordenado = [...ranking].sort((a, b) => b.puntaje - a.puntaje)
@@ -337,18 +403,18 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
         <div className="flex flex-wrap items-center justify-between gap-6">
           <div>
             <p className="text-xs font-medium text-ink-muted uppercase tracking-wide">PIN de la partida</p>
-            <p className="font-display text-6xl font-medium text-ink tracking-widest tnum mt-1">{pin}</p>
+            <div className="flex items-center gap-3 mt-1">
+              <p className="font-display text-5xl md:text-6xl font-medium text-ink tracking-widest tnum leading-none">{pin}</p>
+              <CopyButton texto={pin} label="Copiar PIN de la partida" />
+            </div>
           </div>
           <div className="flex flex-col gap-1.5 min-w-0 max-w-full">
             <p className="text-xs font-medium text-ink-muted uppercase tracking-wide">Enlace para estudiantes</p>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <code className="bg-paper border border-line rounded-lg px-3 py-2 text-xs text-ink break-all select-all">
                 {enlace}
               </code>
-              <Button variant="secondary" size="sm" onClick={copiarEnlace} className="shrink-0">
-                <Copy size={13} />
-                {copiado ? 'Copiado' : 'Copiar'}
-              </Button>
+              <CopyButton texto={enlace} label="Copiar enlace de la partida" className="shrink-0" />
             </div>
           </div>
         </div>
@@ -361,7 +427,7 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
         )}
         {errorMsg && <Notice tone="danger">{errorMsg}</Notice>}
 
-        <div className="flex flex-wrap gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           {!terminado && estado === 'esperando' && (
             <Button size="lg" onClick={() => enviar('siguiente_pregunta')} disabled={!conectado || conectados.length === 0}>
               <Play size={15} />
@@ -374,17 +440,28 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
               {cierre ? 'Siguiente pregunta' : 'Cerrar y pasar a la siguiente'}
             </Button>
           )}
-          {!terminado && (
-            <Button
-              size="lg"
-              variant={ultimaCerrada ? 'primary' : 'danger'}
-              onClick={() => enviar('terminar')}
-              disabled={!conectado}
-            >
-              <Square size={15} />
-              {ultimaCerrada ? 'Ver resultados finales' : 'Terminar'}
-            </Button>
-          )}
+          {!terminado &&
+            (ultimaCerrada ? (
+              <Button size="lg" variant="primary" onClick={() => enviar('terminar')} disabled={!conectado}>
+                <Square size={15} />
+                Ver resultados finales
+              </Button>
+            ) : confirmarTerminar ? (
+              <span className="inline-flex flex-wrap items-center gap-2 rounded-lg border border-danger/30 bg-danger-50 px-3 py-1.5">
+                <span className="text-xs font-medium text-danger-700">¿Terminar partida ahora?</span>
+                <Button size="sm" variant="danger" onClick={() => enviar('terminar')} disabled={!conectado}>
+                  Sí, terminar
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => setConfirmarTerminar(false)}>
+                  Cancelar
+                </Button>
+              </span>
+            ) : (
+              <Button size="lg" variant="danger" onClick={() => setConfirmarTerminar(true)} disabled={!conectado}>
+                <Square size={15} />
+                Terminar
+              </Button>
+            ))}
           {(terminado || errorMsg) && (
             <Button size="lg" onClick={onNueva}>
               Crear otra partida
@@ -398,7 +475,7 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
         </div>
         {terminado && guardados !== null && (
           <Notice tone="success">
-            {guardados} {guardados === 1 ? 'resultado guardado' : 'resultados guardados'} en el historial.
+            {plural(guardados, 'resultado guardado', 'resultados guardados')} en el historial.
           </Notice>
         )}
         {!terminado && estado === 'esperando' && conectados.length === 0 && (
@@ -410,7 +487,7 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
         <Card bodyClassName="p-6">
           <div className="flex items-center justify-between text-sm text-ink-muted">
             <span>
-              {cierre ? `Pregunta ${cierre.pregunta_index + 1} cerrada. ` : 'Pregunta en curso. '}
+              {cierre ? `Pregunta ${cierre.pregunta_index + 1} cerrada. ` : 'Cargando pregunta en curso... '}
               {cierre && `La opción correcta era la ${LETRAS_OPCION[cierre.correcta_index] || cierre.correcta_index + 1}.`}
             </span>
             {!cierre && (
@@ -425,8 +502,8 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
 
       {pregunta && !terminado && (
         <Card bodyClassName="p-6">
-          <div className="flex items-center justify-between text-sm text-ink-muted">
-            <span className="tnum">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-ink-muted">
+            <span className="tnum font-medium">
               Pregunta {pregunta.index + 1} de {pregunta.total}
             </span>
             <span className="flex items-center gap-4">
@@ -443,14 +520,14 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
             </span>
           </div>
           {!cierre && segundos !== null && pregunta.tiempo_limite > 0 && (
-            <div className="h-0.5 w-full bg-line rounded-full overflow-hidden -mt-3">
+            <div className="h-1 w-full bg-line rounded-full overflow-hidden">
               <div
                 className="h-full bg-clay-500 transition-[width] duration-300 ease-linear"
                 style={{ width: `${Math.min(100, (segundos / pregunta.tiempo_limite) * 100)}%` }}
               />
             </div>
           )}
-          <h3 className="font-display text-2xl text-ink">{pregunta.pregunta}</h3>
+          <h3 className="font-display text-2xl md:text-3xl text-ink leading-snug">{pregunta.pregunta}</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {pregunta.opciones.map((opcion, i) => {
               const esCorrecta = cierre && i === cierre.correcta_index
@@ -466,7 +543,7 @@ function ConsolaHost({ juego, sesion, onNueva, onVerHistorial }) {
                 >
                   <Icon size={16} className="shrink-0" fill="currentColor" aria-hidden="true" />
                   <span className="flex-1">
-                    <span className="sr-only">{LETRAS_OPCION[i] || i + 1}: </span>
+                    <span className="opacity-80 mr-1.5">{LETRAS_OPCION[i] || i + 1}.</span>
                     {opcion}
                   </span>
                   {esCorrecta && <CheckCircle2 size={18} className="shrink-0" />}

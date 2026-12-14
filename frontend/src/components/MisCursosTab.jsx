@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { BookOpen } from 'lucide-react'
 import { enviarJson, formatearFecha, pedirJson } from '../api.js'
 import Spinner from './Spinner.jsx'
-import { Badge, Button, Card, EmptyState, Field, Input, Notice, Table, THead, Th, TBody, Tr, Td } from './ui'
+import { Badge, Button, Card, EmptyState, Field, FormFooter, Input, Notice, Table, THead, Th, TBody, Tr, Td } from './ui'
 
 export default function MisCursosTab({ sesion, onSesionExpirada }) {
   const [cursos, setCursos] = useState(null)
@@ -52,25 +52,30 @@ export default function MisCursosTab({ sesion, onSesionExpirada }) {
 
   return (
     <div className="flex flex-col gap-8">
-      <Card title="Unirme con código" description="Tu docente te entrega un código de 6 caracteres para matricularte en su curso.">
-        <form onSubmit={unirse} className="flex flex-col gap-3 max-w-md">
-          <div className="flex gap-2.5 items-end">
-            <Field label="Código del curso" className="flex-1">
-              <Input
-                type="text"
-                autoComplete="off"
-                autoCapitalize="characters"
-                maxLength={12}
-                value={codigo}
-                onChange={(event) => setCodigo(event.target.value.toUpperCase())}
-                className="font-display tracking-widest"
-              />
-            </Field>
-            <Button type="submit" size="lg" disabled={enviando || !codigo.trim()}>
-              {enviando ? 'Uniendo...' : 'Unirme'}
-            </Button>
-          </div>
+      <Card
+        className="max-w-xl"
+        title="Unirme con código"
+        description="Tu docente te entrega un código de 6 caracteres para matricularte en su curso."
+      >
+        <form onSubmit={unirse} className="flex flex-col gap-4">
+          <Field label="Código del curso">
+            <Input
+              type="text"
+              autoComplete="off"
+              autoCapitalize="characters"
+              maxLength={6}
+              placeholder="Ej. ABC123"
+              value={codigo}
+              onChange={(event) => setCodigo(event.target.value.toUpperCase())}
+              className="font-display tracking-widest"
+            />
+          </Field>
           {msg && <Notice tone={msg.ok ? 'success' : 'danger'}>{msg.texto}</Notice>}
+          <FormFooter>
+            <Button type="submit" disabled={enviando || !codigo.trim()}>
+              {enviando ? 'Uniendo...' : 'Unirme al curso'}
+            </Button>
+          </FormFooter>
         </form>
       </Card>
 

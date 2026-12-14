@@ -1,26 +1,16 @@
 import { useState } from 'react'
-import { Trophy, Lightbulb, Send, Eraser } from 'lucide-react'
+import { Eraser, Lightbulb, Send, Trophy } from 'lucide-react'
 import { API_BASE, fetchConSesion, mensajeDeError } from '../api.js'
+import { MATERIAS_COMUNES, etiquetaInsignia } from '../formatters.js'
 import ProgresoPanel from './ProgresoPanel.jsx'
-import { Badge, Button, Card, Chip, Field, Input, Notice, Textarea } from './ui'
-
-const MATERIAS = [
-  'Matemáticas',
-  'Lengua y Literatura',
-  'Ciencias Naturales',
-  'Estudios Sociales',
-  'Inglés',
-  'Programación',
-  'Base de Datos',
-  'Otro',
-]
+import { Badge, Button, Card, Chip, Field, FormFooter, Input, Notice, Select, Textarea } from './ui'
 
 const ERRORES_SUGERIDOS = ['Ecuaciones lineales', 'Comprensión lectora', 'Ortografía', 'Razonamiento lógico', 'SQL JOIN']
 
 export default function EstudianteTab({ sesion, onSesionExpirada }) {
   const [score, setScore] = useState('')
   const [tiempo, setTiempo] = useState('')
-  const [materia, setMateria] = useState(MATERIAS[0])
+  const [materia, setMateria] = useState(MATERIAS_COMUNES[0])
   const [temaEspecifico, setTemaEspecifico] = useState('')
   const [erroresSeleccionados, setErroresSeleccionados] = useState([])
   const [erroresCustom, setErroresCustom] = useState('')
@@ -40,19 +30,30 @@ export default function EstudianteTab({ sesion, onSesionExpirada }) {
     return extra ? `${materia} - ${extra}` : materia
   }
 
-  function limpiar() {
+  function limpiarCampos() {
     setScore('')
     setTiempo('')
     setTemaEspecifico('')
     setErroresCustom('')
     setErroresSeleccionados([])
-    setMateria(MATERIAS[0])
+    setMateria(MATERIAS_COMUNES[0])
+  }
+
+  function limpiar() {
+    limpiarCampos()
+    setFeedback(null)
+    setFeedbackError('')
   }
 
   async function enviar(event) {
     event.preventDefault()
-    if (!score) {
-      setFeedbackError('Ingresa un puntaje válido.')
+    const puntajeNum = Number(score)
+    if (score === '' || !Number.isFinite(puntajeNum) || puntajeNum < 0 || puntajeNum > 100) {
+      setFeedbackError('Ingresa un puntaje válido entre 0 y 100.')
+      return
+    }
+    if (tiempo !== '' && (!Number.isFinite(Number(tiempo)) || Number(tiempo) < 0)) {
+      setFeedbackError('El tiempo de respuesta debe ser un número positivo.')
       return
     }
 
@@ -77,8 +78,8 @@ export default function EstudianteTab({ sesion, onSesionExpirada }) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            puntaje: parseFloat(score),
-            tiempo_respuesta: tiempo ? parseFloat(tiempo) : null,
+            puntaje: puntajeNum,
+            tiempo_respuesta: tiempo !== '' ? parseFloat(tiempo) : null,
             errores: errores.length > 0 ? errores : null,
             tema: temaFinal() || null,
             materia,
@@ -88,11 +89,11 @@ export default function EstudianteTab({ sesion, onSesionExpirada }) {
         onSesionExpirada
       )
 
-      if (!response.ok) throw new Error(await mensajeDeError(response))
+      if (!response.ok) throw new Error(await mensajeDeError(response, 'No se pudo registrar el intento.'))
 
       setFeedback(await response.json())
       setRecarga((n) => n + 1)
-      limpiar()
+      limpiarCampos()
     } catch (error) {
       setFeedbackError(error.message)
     } finally {
@@ -108,17 +109,37 @@ export default function EstudianteTab({ sesion, onSesionExpirada }) {
       </section>
 
       <Card
-        title="Registra un intento manual"
+        className="max-w-3xl"
+        title="Registrar intento manual"
         description="Los juegos en vivo se guardan solos en tu progreso. Usa este formulario para sumar el resultado de otra actividad y recibir retroalimentación."
       >
-        <form onSubmit={enviar} className="flex flex-col gap-5">
+        <form onSubmit={enviar} noValidate className="flex flex-col gap-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="Puntaje">
+            <Field label="Materia">
+              <Select value={materia} disabled={enviando} onChange={(event) => setMateria(event.target.value)}>
+                {MATERIAS_COMUNES.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Tema específico (opcional)">
+              <Input
+                type="text"
+                disabled={enviando}
+                value={temaEspecifico}
+                onChange={(event) => setTemaEspecifico(event.target.value)}
+                placeholder="Ej. ecuaciones lineales, SQL JOIN, célula"
+              />
+            </Field>
+            <Field label="Puntaje (0 a 100)">
               <Input
                 type="number"
                 min="0"
                 max="100"
                 required
+                disabled={enviando}
                 value={score}
                 onChange={(event) => setScore(event.target.value)}
                 placeholder="0-100"
@@ -129,43 +150,31 @@ export default function EstudianteTab({ sesion, onSesionExpirada }) {
                 type="number"
                 min="0"
                 step="0.1"
+                disabled={enviando}
                 value={tiempo}
                 onChange={(event) => setTiempo(event.target.value)}
-                placeholder="Ej: 180"
+                placeholder="Ej. 180"
               />
             </Field>
           </div>
 
-          <Field label="Tema evaluado">
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-wrap gap-2">
-                {MATERIAS.map((item) => (
-                  <Chip key={item} active={materia === item} onClick={() => setMateria(item)}>
-                    {item}
-                  </Chip>
-                ))}
-              </div>
-              <Input
-                type="text"
-                aria-label="Tema específico"
-                value={temaEspecifico}
-                onChange={(event) => setTemaEspecifico(event.target.value)}
-                placeholder="Ej: ecuaciones lineales, comprensión lectora, célula"
-              />
-            </div>
-          </Field>
-
-          <Field label="Errores encontrados">
-            <div className="flex flex-col gap-2">
+          <Field label="Errores encontrados (opcional)">
+            <div className="flex flex-col gap-2.5">
               <div className="flex flex-wrap gap-2">
                 {ERRORES_SUGERIDOS.map((error) => (
-                  <Chip key={error} active={erroresSeleccionados.includes(error)} onClick={() => toggleError(error)}>
+                  <Chip
+                    key={error}
+                    active={erroresSeleccionados.includes(error)}
+                    disabled={enviando}
+                    onClick={() => toggleError(error)}
+                  >
                     {error}
                   </Chip>
                 ))}
               </div>
               <Textarea
                 aria-label="Errores personalizados"
+                disabled={enviando}
                 value={erroresCustom}
                 onChange={(event) => setErroresCustom(event.target.value)}
                 placeholder="O escribe errores personalizados (separados por comas)"
@@ -174,37 +183,43 @@ export default function EstudianteTab({ sesion, onSesionExpirada }) {
             </div>
           </Field>
 
-          <div className="flex gap-2.5">
-            <Button type="submit" size="lg" disabled={enviando} className="flex-1">
-              <Send size={15} />
-              Enviar intento
-            </Button>
-            <Button variant="secondary" size="lg" onClick={limpiar} className="flex-1">
+          {feedbackError && <Notice tone="danger">{feedbackError}</Notice>}
+
+          <FormFooter>
+            <Button variant="secondary" onClick={limpiar} disabled={enviando}>
               <Eraser size={15} />
               Limpiar
             </Button>
-          </div>
+            <Button type="submit" disabled={enviando}>
+              <Send size={15} />
+              {enviando ? 'Registrando...' : 'Registrar intento'}
+            </Button>
+          </FormFooter>
         </form>
 
-        {feedbackError && <Notice tone="danger">{feedbackError}</Notice>}
-
         {feedback && (
-          <div className="flex flex-col gap-2.5">
+          <div className="flex flex-col gap-2.5 pt-2 border-t border-line">
             <Notice tone="success">
-              {feedback.mensaje}
+              <span>{feedback.mensaje}</span>
               {feedback.puntos_obtenidos ? (
                 <Badge tone="moss" className="ml-2 tnum">
                   +{feedback.puntos_obtenidos} pts
                 </Badge>
               ) : null}
-              <span className="ml-2 text-xs text-ink-muted">(fuente: {feedback.fuente || 'desconocida'})</span>
             </Notice>
             <Notice tone="info" icon={Lightbulb}>
               {feedback.recomendacion}
             </Notice>
             {feedback.insignias_desbloqueadas && feedback.insignias_desbloqueadas.length > 0 && (
               <Notice tone="warning" icon={Trophy}>
-                <span className="font-medium">Desbloqueaste: {feedback.insignias_desbloqueadas.join(', ')}</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium">Insignias desbloqueadas:</span>
+                  {feedback.insignias_desbloqueadas.map((slug) => (
+                    <Badge key={slug} tone="warning">
+                      {etiquetaInsignia(slug)}
+                    </Badge>
+                  ))}
+                </div>
               </Notice>
             )}
           </div>
