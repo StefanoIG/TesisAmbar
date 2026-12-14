@@ -38,7 +38,7 @@ export default function IntegracionesTab({ studentId, nombre, sesion, onSesionEx
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-1.5">
             <label className="text-sm font-semibold text-stone-700">Token de integración</label>
-            <InfoTooltip texto="Es un secreto que configura el administrador del servidor (variable de entorno del backend). Pedíselo al equipo técnico — no se genera automáticamente desde esta pantalla." />
+            <InfoTooltip texto="Es un token que genera un administrador desde el Panel Admin → Tokens de integración. Tiene fecha de expiración y puede revocarse en cualquier momento." />
           </div>
           <input
             type="password"
