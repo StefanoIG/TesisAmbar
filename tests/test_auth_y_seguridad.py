@@ -49,6 +49,11 @@ class AuthenticationTests(unittest.TestCase):
         cls.engine.dispose()
 
     def setUp(self):
+        main.reset_rate_limiter()
+        rl = patch.dict(os.environ, {"RATE_LIMIT_ENABLED": "0"})
+        rl.start()
+        self.addCleanup(rl.stop)
+        self.addCleanup(main.reset_rate_limiter)
         self.addCleanup(self._limpiar_cuentas)
 
     def _limpiar_cuentas(self):

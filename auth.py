@@ -76,6 +76,19 @@ def invalidate_session(db: Session, token: str) -> None:
     db.commit()
 
 
+def revoke_user_sessions(
+    db: Session, user_id: int, *, exclude_token: Optional[str] = None, commit: bool = True
+) -> int:
+    """Revoca todas las sesiones activas de un usuario (opcionalmente conservando la sesión actual)."""
+    query = db.query(UserSession).filter(UserSession.user_id == user_id)
+    if exclude_token:
+        query = query.filter(UserSession.token_hash != _hash_token(exclude_token))
+    eliminadas = query.delete(synchronize_session=False)
+    if commit:
+        db.commit()
+    return eliminadas
+
+
 def create_integration_token(db: Session, label: str, ttl_horas: int, creado_por: str) -> str:
     """Crea un token de servicio (webhooks de integración) y devuelve el texto plano (solo una vez)."""
     token = secrets.token_urlsafe(32)
@@ -109,9 +122,15 @@ def revoke_integration_token(db: Session, token_id: int) -> bool:
     return True
 
 
-def cambiar_password(db: Session, user: AccountUser, password_actual: str, password_nueva: str) -> Optional[str]:
-    """Cambia la contraseña y apaga `debe_cambiar_password`. Devuelve un mensaje de error (en español)
-    si no se pudo; None si se cambió."""
+def cambiar_password(
+    db: Session,
+    user: AccountUser,
+    password_actual: str,
+    password_nueva: str,
+    current_token: Optional[str] = None,
+) -> Optional[str]:
+    """Cambia la contraseña, apaga `debe_cambiar_password` y revoca otras sesiones activas.
+    Devuelve un mensaje de error (en español) si no se pudo; None si se cambió."""
     if not verify_password(password_actual, user.password_hash, user.password_salt):
         return "La contraseña actual no es correcta"
     if len(password_nueva) < 6:
@@ -122,6 +141,7 @@ def cambiar_password(db: Session, user: AccountUser, password_actual: str, passw
         return "La contraseña nueva debe ser distinta de la actual"
     user.password_hash, user.password_salt = create_password(password_nueva)
     user.debe_cambiar_password = False
+    revoke_user_sessions(db, user.id, exclude_token=current_token, commit=False)
     db.commit()
     return None
 

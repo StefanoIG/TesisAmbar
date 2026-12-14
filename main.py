@@ -1,11 +1,13 @@
 from fastapi import (
-    FastAPI, Depends, Header, HTTPException, Query, UploadFile, File,
+    FastAPI, Depends, Header, HTTPException, Query, Request, UploadFile, File,
     WebSocket, WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func
 from sqlalchemy.orm import Session
+from collections import deque
 from datetime import datetime, timedelta
 from typing import Optional
 import asyncio
@@ -14,8 +16,8 @@ import hashlib
 import io
 import json
 import logging
-import random
 import secrets
+import threading
 import time
 from pathlib import Path
 
@@ -96,34 +98,92 @@ def startup_event():
 
 
 
+# ============ RATE LIMITING EN MEMORIA ============
+
+
+class InMemoryRateLimiter:
+    """Rate limiter ligero por ventana deslizante en memoria (un solo proceso)."""
+
+    def __init__(self) -> None:
+        self._buckets: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str, limit: int, window_seconds: int) -> tuple[bool, float]:
+        ahora = time.monotonic()
+        corte = ahora - window_seconds
+        with self._lock:
+            if len(self._buckets) > 10_000:
+                expiradas = [k for k, q in self._buckets.items() if not q or q[-1] <= corte]
+                for k in expiradas:
+                    del self._buckets[k]
+            cola = self._buckets.get(key)
+            if cola is None:
+                cola = deque()
+                self._buckets[key] = cola
+            while cola and cola[0] <= corte:
+                cola.popleft()
+            if len(cola) >= limit:
+                retry_after = max(1.0, window_seconds - (ahora - cola[0]))
+                return False, retry_after
+            cola.append(ahora)
+            return True, 0.0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+
+_rate_limiter = InMemoryRateLimiter()
+
+
+def reset_rate_limiter() -> None:
+    """Limpia los contadores de rate limiting (útil para tests)."""
+    _rate_limiter.reset()
+
+
+def _rate_limit_enabled() -> bool:
+    env_val = os.getenv("RATE_LIMIT_ENABLED")
+    if env_val is not None:
+        return env_val.strip().lower() not in ("0", "false", "no", "off")
+    if os.getenv("TESTING", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return False
+    return True
+
+
+def _client_ip(req: Request) -> str:
+    return req.client.host if req.client and req.client.host else "unknown"
+
+
+def _rate_limit(bucket: str, limit: int, window_seconds: int = 60):
+    def dependencia(req: Request) -> None:
+        if not _rate_limit_enabled():
+            return
+        permitido, retry_after = _rate_limiter.allow(
+            f"{bucket}:{_client_ip(req)}", limit, window_seconds
+        )
+        if not permitido:
+            raise HTTPException(
+                status_code=429,
+                detail="Demasiadas solicitudes. Intenta de nuevo en unos segundos.",
+                headers={"Retry-After": str(max(1, int(retry_after)))},
+            )
+    return dependencia
+
+
 # ============ RUTAS PÚBLICAS ============
 
 @app.get("/api/info")
-def root(db: Session = Depends(get_db)):
-    """Información del servidor"""
-    engine = get_ai_engine(db)
+def root():
+    """Información pública básica del servidor (sin credenciales ni detalles de conexión)."""
     return {
         "nombre": "Agente Educativo Inteligente",
         "version": "1.0.0",
-        "bd": get_db_info(),
-        "ia": {
-            "habilitada": engine.ai_enabled,
-            "provider": engine.provider,
-            "model": engine.model,
+        "estado": "ok",
+        "bd": {
+            "tipo": get_db_info()["tipo"],
         },
-        "endpoints": {
-            "POST /auth/registro": "Registro de estudiante (inicia sesión)",
-            "POST /auth/login": "Login (estudiante, docente o admin)",
-            "POST /estudiante/intento": "Procesar intento y generar feedback (sesión de estudiante)",
-            "POST /chatbot/mensaje": "Conversación con memoria interna (sesión de estudiante)",
-            "GET /estudiante/historial": "Progreso del estudiante",
-            "GET /estudiante/estadisticas": "Datos de progreso completos",
-            "GET /docente/cuestionarios": "Cuestionarios del docente",
-            "POST /juegos": "Crear partida en vivo desde un cuestionario",
-            "GET /docente/juegos": "Historial de partidas",
-            "GET /docente/cursos": "Cursos del docente (código de inscripción, matrículas)",
-            "POST /estudiante/cursos/unirse": "Matricularse en un curso con su código"
-        }
     }
 
 
@@ -196,7 +256,11 @@ def _respuesta_sesion(db: Session, token: str, user: AccountUser) -> LoginRespon
     )
 
 
-@app.post("/auth/login", response_model=LoginResponse)
+@app.post(
+    "/auth/login",
+    response_model=LoginResponse,
+    dependencies=[Depends(_rate_limit("auth_login", 15, 60))],
+)
 def login(request: LoginRequest, db: Session = Depends(get_db)):
     """Login de estudiante, docente o admin con usuario y contraseña."""
     user = auth.login(db, request.username, request.password)
@@ -206,7 +270,11 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
     return _respuesta_sesion(db, token, user)
 
 
-@app.post("/auth/registro", response_model=LoginResponse)
+@app.post(
+    "/auth/registro",
+    response_model=LoginResponse,
+    dependencies=[Depends(_rate_limit("auth_registro", 10, 60))],
+)
 def registro_estudiante(request: RegistroEstudianteRequest, db: Session = Depends(get_db)):
     """Registro público de un estudiante: crea cuenta + perfil y devuelve la misma
     respuesta que /auth/login (inicio de sesión automático)."""
@@ -251,10 +319,15 @@ def me(user: AccountUser = Depends(require_sesion), db: Session = Depends(get_db
 
 @app.post("/auth/cambiar-password")
 def cambiar_password(
-    request: CambiarPasswordRequest, user: AccountUser = Depends(require_sesion), db: Session = Depends(get_db)
+    request: CambiarPasswordRequest,
+    token: str = Depends(_bearer_token),
+    user: AccountUser = Depends(require_sesion),
+    db: Session = Depends(get_db),
 ):
-    """Cambia la contraseña de la sesión (cualquier rol) y apaga `debe_cambiar_password`."""
-    error = auth.cambiar_password(db, user, request.password_actual, request.password_nueva)
+    """Cambia la contraseña de la sesión (cualquier rol), apaga `debe_cambiar_password` y revoca otras sesiones."""
+    error = auth.cambiar_password(
+        db, user, request.password_actual, request.password_nueva, current_token=token
+    )
     if error:
         raise HTTPException(status_code=400 if "actual no es correcta" in error else 422, detail=error)
     return {"detail": "Contraseña actualizada"}
@@ -371,9 +444,24 @@ def _procesar_intento(request: StudentAttemptRequest, db: Session, origen: Optio
     analisis_tendencia = StudentAnalytics.analizar_tendencia(db, request.student_id, materia)
     tendencia = analisis_tendencia["tendencia"]
 
-    # 2. Detectar patrones de error
+    # 2. Detectar patrones de error, perfil de velocidad e historial previo para feedback rico
     patrones = StudentAnalytics.detectar_patrones_error(db, request.student_id, materia)
     errores_frecuentes = patrones["errores_frecuentes"]
+    errores_detallados = StudentAnalytics.analizar_errores_detallado(db, request.student_id, materia)
+    perfil_velocidad = StudentAnalytics.analizar_perfil_velocidad(db, request.student_id, materia)
+
+    previos_query = db.query(AttemptHistory.puntaje).filter(
+        AttemptHistory.student_id == request.student_id,
+        AttemptHistory.id != nuevo_intento.id,
+    )
+    if materia is not None:
+        previos_query = previos_query.filter(AttemptHistory.materia == materia)
+    puntajes_previos = [float(p[0]) for p in previos_query.all()]
+    promedio_historico = (
+        round(sum(puntajes_previos) / len(puntajes_previos), 2)
+        if puntajes_previos else None
+    )
+    nuevo_record = bool(puntajes_previos) and request.puntaje > max(puntajes_previos)
 
     # 3. Actualizar racha diaria
     hoy = datetime.utcnow().date()
@@ -450,7 +538,14 @@ def _procesar_intento(request: StudentAttemptRequest, db: Session, origen: Optio
         request.puntaje,
         tendencia,
         errores_frecuentes,
-        nivel
+        nivel,
+        materia=materia,
+        tema=request.tema,
+        tiempo_respuesta=request.tiempo_respuesta,
+        promedio_historico=promedio_historico,
+        errores_superados=errores_detallados["superados"],
+        perfil_velocidad=perfil_velocidad,
+        nuevo_record=nuevo_record,
     )
 
     # 8.1 Enriquecer feedback con IA (opcional)
@@ -462,6 +557,18 @@ def _procesar_intento(request: StudentAttemptRequest, db: Session, origen: Optio
         tema=request.tema,
         mensaje_base=feedback_base["mensaje"],
         recomendacion_base=feedback_base["recomendacion"],
+        materia=materia,
+        tiempo_respuesta=request.tiempo_respuesta,
+        promedio_historico=promedio_historico,
+        diagnostico={
+            "errores_detallados": errores_detallados,
+            "perfil_velocidad": perfil_velocidad,
+            "tendencia_detalle": {
+                "pendiente": analisis_tendencia.get("pendiente", 0.0),
+                "desviacion": analisis_tendencia.get("desviacion", 0.0),
+                "consistencia": analisis_tendencia.get("consistencia", "sin_datos"),
+            },
+        },
     )
 
     # 9. Actualizar estudiante
@@ -499,6 +606,8 @@ def estado_ia(db: Session = Depends(get_db)):
         provider_ready = bool(engine.anthropic_api_key)
     elif engine.provider == "gemini":
         provider_ready = bool(engine.gemini_api_key)
+    elif engine.provider == "local_ollama":
+        provider_ready = bool(engine.ollama_base_url)
 
     return {
         "ai_enabled": engine.ai_enabled,
@@ -510,8 +619,21 @@ def estado_ia(db: Session = Depends(get_db)):
 
 
 
+def _ids_estudiantes_de_docente(db: Session, docente_id: int) -> set[str]:
+    """student_id de todos los estudiantes matriculados en al menos un curso del docente."""
+    filas = (
+        db.query(Matricula.student_id)
+        .join(Curso, Matricula.curso_id == Curso.id)
+        .filter(Curso.docente_id == docente_id)
+        .distinct()
+        .all()
+    )
+    return {sid for (sid,) in filas}
+
+
 def _estudiante_objetivo(student_id: Optional[str], user: AccountUser, db: Session) -> StudentProfile:
-    """Un estudiante solo ve lo suyo (ignora `student_id`); docente/admin eligen con ?student_id=."""
+    """Un estudiante solo ve lo suyo (ignora `student_id`); docente accede a estudiantes matriculados
+    en sus cursos y admin puede consultar a cualquiera con ?student_id=."""
     if user.role == "estudiante":
         if user.debe_cambiar_password:
             raise HTTPException(status_code=403, detail=MENSAJE_CAMBIAR_PASSWORD)
@@ -521,6 +643,8 @@ def _estudiante_objetivo(student_id: Optional[str], user: AccountUser, db: Sessi
     estudiante = db.query(StudentProfile).filter(StudentProfile.student_id == student_id).first()
     if not estudiante:
         raise HTTPException(status_code=404, detail="Estudiante no encontrado")
+    if user.role != "admin" and estudiante.student_id not in _ids_estudiantes_de_docente(db, user.id):
+        raise HTTPException(status_code=403, detail="No tienes permiso para consultar a este estudiante")
     return estudiante
 
 
@@ -579,6 +703,7 @@ def obtener_estadisticas(
 
     analisis_tendencia = StudentAnalytics.analizar_tendencia(db, student_id)
     patrones = StudentAnalytics.detectar_patrones_error(db, student_id)
+    diagnostico = StudentAnalytics.diagnosticar_estudiante(db, student_id)
 
     return {
         "perfil": StudentProfileResponse.model_validate(estudiante),
@@ -588,15 +713,18 @@ def obtener_estadisticas(
         "cambio_reciente": analisis_tendencia["cambio"],
         "errores_frecuentes": patrones["errores_frecuentes"],
         "logros_desbloqueados": len(logros),
+        "insignias": [a.tipo_insignia for a in logros],
         "ultimos_intentos": [
             {
                 "puntaje": i.puntaje,
                 "fecha": i.fecha.isoformat(),
                 "tema": i.tema,
-                "tiempo": i.tiempo_respuesta
+                "tiempo": i.tiempo_respuesta,
+                "origen": i.origen,
             }
-            for i in sorted(intentos, key=lambda x: x.fecha, reverse=True)[:5]
-        ]
+            for i in sorted(intentos, key=lambda x: (x.fecha, x.id), reverse=True)[:5]
+        ],
+        "diagnostico": diagnostico,
     }
 
 
@@ -606,7 +734,7 @@ def obtener_estadisticas(
 # revisar estudiante por estudiante (responde al problema planteado en
 # el Cap. I: seguimiento individual difícil en grupos numerosos).
 
-def _resumen_individual(db: Session, student_id: str) -> Optional[dict]:
+def _resumen_individual(db: Session, student_id: str, intentos_est: Optional[list] = None) -> Optional[dict]:
     """Arma el resumen de un estudiante reutilizando la lógica de analytics.py"""
     estudiante = db.query(StudentProfile).filter(
         StudentProfile.student_id == student_id
@@ -615,21 +743,55 @@ def _resumen_individual(db: Session, student_id: str) -> Optional[dict]:
     if not estudiante:
         return None
 
+    if intentos_est is None:
+        intentos_est = db.query(AttemptHistory).filter(
+            AttemptHistory.student_id == student_id
+        ).order_by(AttemptHistory.fecha.desc(), AttemptHistory.id.desc()).all()
+    else:
+        intentos_est = sorted(
+            intentos_est,
+            key=lambda x: (x.fecha or datetime.min, x.id or 0),
+            reverse=True,
+        )
+
     tendencia = StudentAnalytics.analizar_tendencia(db, student_id)
     patrones = StudentAnalytics.detectar_patrones_error(db, student_id)
     promedio = StudentAnalytics.calcular_promedio_desempen(db, student_id)
+    perfil_velocidad = StudentAnalytics.analizar_perfil_velocidad(intentos_est)
+    total_intentos = len(intentos_est)
+    ultimo_puntaje = round(float(intentos_est[0].puntaje), 2) if intentos_est else None
 
     return {
         "student_id": estudiante.student_id,
+        "usuario": auth.usuario_de_student_id(estudiante.student_id),
         "nombre": estudiante.nombre,
         "nivel_actual": estudiante.nivel_actual,
+        "intentos": total_intentos,
         "promedio": promedio,
+        "ultimo_puntaje": ultimo_puntaje,
         "tendencia": tendencia["tendencia"],
         "racha_dias": estudiante.racha_dias,
         "puntos_totales": estudiante.puntos_totales,
         "errores_frecuentes": patrones["errores_frecuentes"],
+        "perfil_velocidad": perfil_velocidad,
         "ultima_interaccion": estudiante.ultima_interaccion.isoformat() if estudiante.ultima_interaccion else None
     }
+
+
+def _intentos_por_estudiantes(db: Session, ids: list[str]) -> dict[str, list[AttemptHistory]]:
+    """Carga en una sola consulta el historial de intentos agrupado por student_id."""
+    agrupados: dict[str, list[AttemptHistory]] = {sid: [] for sid in ids}
+    if not ids:
+        return agrupados
+    filas = (
+        db.query(AttemptHistory)
+        .filter(AttemptHistory.student_id.in_(ids))
+        .order_by(AttemptHistory.fecha.desc(), AttemptHistory.id.desc())
+        .all()
+    )
+    for fila in filas:
+        agrupados.setdefault(fila.student_id, []).append(fila)
+    return agrupados
 
 
 
@@ -690,24 +852,68 @@ def listar_estudiantes(
     curso_id: Optional[int] = Query(None, description="Solo los estudiantes matriculados en este curso"),
     user: AccountUser = Depends(require_docente), db: Session = Depends(get_db),
 ):
-    """Estudiantes con cuenta registrada: id, nombre, usuario, cédula, correo, intentos y promedio."""
+    """Estudiantes con cuenta registrada: id, nombre, usuario, cédula, correo, intentos y promedio.
+    Un docente solo ve estudiantes matriculados en sus cursos; el admin ve todos."""
     if curso_id is not None:
         _curso_o_error(db, curso_id, user)
         cuentas = _cuentas_de_ids(db, cursos_svc.ids_matriculados(db, curso_id))
-    else:
+    elif user.role == "admin":
         cuentas = db.query(AccountUser).filter(AccountUser.role == "estudiante").order_by(AccountUser.username).all()
+    else:
+        cuentas = _cuentas_de_ids(db, sorted(_ids_estudiantes_de_docente(db, user.id)))
     return _filas_estudiantes(db, cuentas)
+
+
+@app.post("/docente/estudiantes/{student_id}/reset-password")
+def restablecer_password_estudiante(
+    student_id: str,
+    user: AccountUser = Depends(require_docente),
+    db: Session = Depends(get_db),
+):
+    """Genera una contraseña temporal para un estudiante bloqueado, obliga a cambiarla
+    al iniciar sesión y revoca sus sesiones activas. Solo admin o docente dueño de un curso
+    donde el estudiante esté matriculado."""
+    username = auth.usuario_de_student_id(student_id)
+    cuenta = (
+        db.query(AccountUser)
+        .filter(AccountUser.username == username, AccountUser.role == "estudiante")
+        .first()
+        if username
+        else None
+    )
+    if not cuenta:
+        raise HTTPException(status_code=404, detail="Estudiante no encontrado")
+    if user.role != "admin" and student_id not in _ids_estudiantes_de_docente(db, user.id):
+        raise HTTPException(
+            status_code=403,
+            detail="No tienes permiso para restablecer la contraseña de este estudiante",
+        )
+
+    password_temporal = estudiantes_carga.generar_password()
+    cuenta.password_hash, cuenta.password_salt = auth.create_password(password_temporal)
+    cuenta.debe_cambiar_password = True
+    auth.revoke_user_sessions(db, cuenta.id, commit=False)
+    db.commit()
+    return {
+        "student_id": student_id,
+        "usuario": cuenta.username,
+        "password_temporal": password_temporal,
+        "debe_cambiar_password": True,
+    }
 
 
 
 def _ids_objetivo(db: Session, user: AccountUser, student_ids: Optional[str], curso_id: Optional[int]) -> list[str]:
-    """student_id a analizar: los indicados (si hay), acotados a la matrícula del curso (si hay `curso_id`);
-    sin ninguno, todos los perfiles."""
+    """student_id a analizar: los indicados (si hay), acotados a la matrícula del curso (si hay `curso_id`)
+    o a los cursos del docente; el admin accede a todos los perfiles."""
     ids = [s.strip() for s in student_ids.split(",") if s.strip()] if student_ids else None
     if curso_id is not None:
         _curso_o_error(db, curso_id, user)
         matriculados = cursos_svc.ids_matriculados(db, curso_id)
         return [i for i in ids if i in matriculados] if ids is not None else matriculados
+    if user.role != "admin":
+        permitidos = _ids_estudiantes_de_docente(db, user.id)
+        return [i for i in ids if i in permitidos] if ids is not None else sorted(permitidos)
     return ids if ids is not None else [e.student_id for e in db.query(StudentProfile).all()]
 
 
@@ -727,18 +933,29 @@ def resumen_curso(
     Sin parámetro, devuelve a todos los estudiantes que existen en la base de datos.
     """
     ids = _ids_objetivo(db, user, student_ids, curso_id)
+    intentos_por_est = _intentos_por_estudiantes(db, ids)
 
-    resumenes = [r for r in (_resumen_individual(db, sid) for sid in ids) if r is not None]
+    resumenes = [
+        r for r in (_resumen_individual(db, sid, intentos_por_est.get(sid, [])) for sid in ids)
+        if r is not None
+    ]
 
-    if resumenes:
-        promedio_curso = round(sum(r["promedio"] for r in resumenes) / len(resumenes), 2)
-    else:
-        promedio_curso = 0.0
+    diagnostico_curso = StudentAnalytics.analizar_curso(resumenes, intentos_por_est)
+    promedio_curso = diagnostico_curso["promedio_curso"]
 
     return {
         "total_estudiantes": len(resumenes),
         "promedio_curso": promedio_curso,
-        "estudiantes": sorted(resumenes, key=lambda r: r["promedio"])
+        "estudiantes": sorted(resumenes, key=lambda r: (r["intentos"] == 0, r["promedio"])),
+        "diagnostico_curso": {
+            "estudiantes_evaluados": diagnostico_curso["estudiantes_evaluados"],
+            "estudiantes_sin_intentos": diagnostico_curso["estudiantes_sin_intentos"],
+            "dominio_temas": diagnostico_curso["dominio_temas"],
+            "grupos_refuerzo": diagnostico_curso["grupos_refuerzo"],
+            "participacion": diagnostico_curso["participacion"],
+            "destacados": diagnostico_curso["destacados"],
+            "recomendaciones_docente": diagnostico_curso["recomendaciones_docente"],
+        },
     }
 
 
@@ -754,28 +971,55 @@ def alertas_curso(
     db: Session = Depends(get_db)
 ):
     """
-    Devuelve solo los estudiantes que necesitan atención prioritaria:
-    tendencia "bajando" o promedio por debajo del umbral.
-    Ejemplo: GET /docente/alertas?student_ids=A01,A02,A03
+    Devuelve estudiantes que necesitan atención prioritaria con severidad compuesta,
+    motivos específicos y acción sugerida. Separa estudiantes sin intentos en `estudiantes_sin_actividad`.
     """
     ids = _ids_objetivo(db, user, student_ids, curso_id)
+    intentos_por_est = _intentos_por_estudiantes(db, ids)
 
-    resumenes = [r for r in (_resumen_individual(db, sid) for sid in ids) if r is not None]
+    resumenes = [
+        r for r in (_resumen_individual(db, sid, intentos_por_est.get(sid, [])) for sid in ids)
+        if r is not None
+    ]
 
     alertas = []
+    sin_actividad = []
     for r in resumenes:
-        motivos = []
-        if r["tendencia"] == "bajando":
-            motivos.append("Tendencia a la baja en los últimos intentos")
-        if r["promedio"] < umbral_promedio:
-            motivos.append(f"Promedio ({r['promedio']}) por debajo del umbral ({umbral_promedio})")
-        if motivos:
-            alertas.append({**r, "motivos": motivos})
+        intentos_est = intentos_por_est.get(r["student_id"], [])
+        errores_det = StudentAnalytics.analizar_errores_detallado(intentos_est)
+        perfil_vel = r.get("perfil_velocidad") or StudentAnalytics.analizar_perfil_velocidad(intentos_est)
+        evaluacion = StudentAnalytics.evaluar_riesgo_estudiante(
+            r, intentos_est, errores_det, perfil_vel, umbral_promedio=umbral_promedio
+        )
+        if not evaluacion:
+            continue
+        item = {
+            **r,
+            "tipo_alerta": evaluacion["tipo"],
+            "severidad": evaluacion["severidad"],
+            "puntaje_riesgo": evaluacion["puntaje_riesgo"],
+            "motivos": evaluacion["motivos"],
+            "razones": evaluacion["razones"],
+            "accion_sugerida": evaluacion["accion_sugerida"],
+            "perfil_velocidad": perfil_vel,
+        }
+        if evaluacion["tipo"] == "sin_actividad":
+            sin_actividad.append(item)
+        else:
+            alertas.append(item)
+
+    alertas.sort(key=lambda a: (-a["puntaje_riesgo"], a["promedio"]))
 
     return {
         "total_alertas": len(alertas),
         "umbral_promedio": umbral_promedio,
-        "estudiantes_en_riesgo": alertas
+        "estudiantes_en_riesgo": alertas,
+        "estudiantes_sin_actividad": sin_actividad,
+        "resumen_severidad": {
+            "alta": sum(1 for a in alertas if a["severidad"] == "alta"),
+            "media": sum(1 for a in alertas if a["severidad"] == "media"),
+            "baja": sum(1 for a in alertas if a["severidad"] == "baja"),
+        },
     }
 
 
@@ -785,12 +1029,15 @@ def alertas_curso(
 @app.post("/admin/docentes", response_model=DocenteResponse, dependencies=[Depends(require_admin)])
 def crear_docente(request: CrearDocenteRequest, db: Session = Depends(get_db)):
     """Admin crea una cuenta nueva de docente o admin."""
-    if db.query(AccountUser).filter(AccountUser.username == request.username).first():
+    username = request.username.strip()
+    if not username:
+        raise HTTPException(status_code=422, detail="El nombre de usuario es obligatorio")
+    if db.query(AccountUser).filter(func.lower(AccountUser.username) == username.lower()).first():
         raise HTTPException(status_code=409, detail="Username already exists")
 
     password_hash, password_salt = auth.create_password(request.password)
     user = AccountUser(
-        username=request.username,
+        username=username,
         password_hash=password_hash,
         password_salt=password_salt,
         role=request.role,
@@ -815,8 +1062,11 @@ def actualizar_docente(
     admin: AccountUser = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
-    """Admin activa/desactiva una cuenta. No puede desactivarse si es el único admin activo."""
-    user = db.query(AccountUser).filter(AccountUser.id == user_id).first()
+    """Admin activa/desactiva una cuenta de docente o admin. No puede desactivarse si es el único admin activo."""
+    user = db.query(AccountUser).filter(
+        AccountUser.id == user_id,
+        AccountUser.role.in_(["docente", "admin"]),
+    ).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
@@ -831,6 +1081,8 @@ def actualizar_docente(
             )
 
     user.activo = request.activo
+    if request.activo is False:
+        auth.revoke_user_sessions(db, user.id, commit=False)
     db.commit()
     db.refresh(user)
     return user
@@ -1043,7 +1295,7 @@ def actualizar_config_llm(request: LlmConfigUpdateRequest, db: Session = Depends
     if request.ai_model is not None:
         _set("ai_model", request.ai_model)
     if request.ai_base_url is not None:
-        _set("ai_base_url", request.ai_base_url)
+        _set("ai_base_url", request.ai_base_url.strip())
 
     if request.api_key:
         proveedor_actual = (request.ai_provider or get_ai_engine(db).provider).lower()
@@ -1128,6 +1380,8 @@ def actualizar_curso(
         if user.role != "admin":
             raise HTTPException(status_code=403, detail="Solo un admin puede cambiar el docente del curso")
         curso.docente_id = _resolver_docente(db, request.docente_id).id if request.docente_id is not None else None
+    if "activo" in campos and request.activo is not None:
+        curso.activo = bool(request.activo)
     curso.nombre, curso.paralelo, curso.periodo = nombre.strip(), cursos_svc.limpiar(paralelo), cursos_svc.limpiar(periodo)
     db.commit()
     db.refresh(curso)
@@ -1141,6 +1395,16 @@ def archivar_curso(curso_id: int, user: AccountUser = Depends(require_docente), 
     curso.activo = False
     db.commit()
     return {"detail": "Curso archivado"}
+
+
+@app.post("/docente/cursos/{curso_id}/restaurar")
+def restaurar_curso(curso_id: int, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)):
+    """Restaura un curso archivado (`activo = true`)."""
+    curso = _curso_o_error(db, curso_id, user)
+    curso.activo = True
+    db.commit()
+    db.refresh(curso)
+    return _curso_serializado(db, curso)
 
 
 @app.post("/docente/cursos/{curso_id}/regenerar-codigo")
@@ -1375,9 +1639,10 @@ def duplicar_cuestionario(
 # Las preguntas salen de un cuestionario del docente; al crear la partida se congela una
 # copia (GameSession.preguntas_json) para que editar el cuestionario no altere partidas pasadas.
 
-# Segundos por pregunta por defecto, y gracia del host antes de terminar una partida sin host.
+# Segundos por pregunta por defecto, gracia del host y TTL de lobbies abandonados en memoria.
 TIEMPO_PREGUNTA_DEFECTO = 20
 HOST_GRACIA_SEGUNDOS = 120
+LOBBY_TTL_SEGUNDOS = 2 * 60 * 60  # 2 horas sin actividad en estado lobby
 
 _ESTADO_PUBLICO = {"lobby": "esperando", "jugando": "en_curso", "terminado": "terminado"}
 
@@ -1445,6 +1710,7 @@ class SalaEnVivo:
         # se emita UNA sola vez por pregunta, y que las respuestas tardías se ignoren.
         self.ranking_cerrado_actual = False
         self.pregunta_inicio = 0.0  # time.monotonic() del último envío de pregunta
+        self.ultima_actividad = time.monotonic()
         self.timer_task: Optional["asyncio.Future"] = None  # vencimiento de la pregunta abierta
         self.gracia_task: Optional["asyncio.Future"] = None  # gracia por host desconectado
 
@@ -1485,11 +1751,28 @@ def _obtener_sala(pin: str, sesion: GameSession) -> SalaEnVivo:
     return sala
 
 
+def _purgar_salas_abandonadas() -> int:
+    """Elimina de memoria las salas en lobby sin host conectado que superaron LOBBY_TTL_SEGUNDOS."""
+    ahora = time.monotonic()
+    abandonadas = [
+        pin for pin, sala in list(_juegos_en_memoria.items())
+        if sala.estado == "lobby"
+        and sala.host_ws is None
+        and (ahora - sala.ultima_actividad) > LOBBY_TTL_SEGUNDOS
+    ]
+    for pin in abandonadas:
+        sala = _juegos_en_memoria.pop(pin, None)
+        if sala is not None:
+            _cancelar_tarea(sala.timer_task)
+            _cancelar_tarea(sala.gracia_task)
+    return len(abandonadas)
+
+
 def _generar_pin_unico(db: Session) -> str:
     """PIN de 6 dígitos que no exista todavía: el PIN es la clave de GameSession y su
     historial (ranking, respuestas) se conserva, así que nunca se reutiliza."""
     for _ in range(100):
-        candidato = f"{random.randint(0, 999999):06d}"
+        candidato = f"{secrets.randbelow(1_000_000):06d}"
         if not db.query(GameSession).filter(GameSession.id == candidato).first():
             return candidato
     raise HTTPException(status_code=500, detail="No se pudo generar un PIN único")
@@ -1551,6 +1834,28 @@ async def _bucle_conexion(websocket: WebSocket, cola: "asyncio.Queue[object]", m
                     data = receive_task.result()
                 except WebSocketDisconnect:
                     return
+                except (ValueError, KeyError):
+                    try:
+                        await websocket.send_json({
+                            "tipo": "error",
+                            "mensaje": "Formato de mensaje inválido (se esperaba JSON)",
+                        })
+                    except Exception:
+                        return
+                    receive_task = asyncio.ensure_future(websocket.receive_json())
+                    continue
+                except RuntimeError:
+                    return
+                if not isinstance(data, dict):
+                    try:
+                        await websocket.send_json({
+                            "tipo": "error",
+                            "mensaje": "Formato de mensaje inválido (se esperaba un objeto JSON)",
+                        })
+                    except Exception:
+                        return
+                    receive_task = asyncio.ensure_future(websocket.receive_json())
+                    continue
                 seguir = await manejar_mensaje(data)
                 if seguir is False:
                     return
@@ -1742,6 +2047,26 @@ def _guardar_intento_juego(db: Session, pin: str, sala: SalaEnVivo, jugador: Jug
     _procesar_intento_con_idempotencia(intento, db, origen="juego_en_vivo")
 
 
+def _guardar_intento_juego_aislado(pin: str, sala: SalaEnVivo, jugador: JugadorConectado, total: int) -> None:
+    """Ejecuta `_guardar_intento_juego` en una sesión de BD aislada para poder correr en un worker thread
+    sin bloquear el event loop de asyncio (por ejemplo, si el feedback llama a un proveedor LLM)."""
+    proveedor = app.dependency_overrides.get(get_db, get_db)
+    generador = proveedor()
+    db_local = next(generador)
+    try:
+        _guardar_intento_juego(db_local, pin, sala, jugador, total)
+    except Exception:
+        db_local.rollback()
+        raise
+    finally:
+        try:
+            next(generador)
+        except StopIteration:
+            pass
+        except Exception:
+            db_local.close()
+
+
 async def _terminar_partida(
     db: Session, pin: str, sesion: GameSession, sala: SalaEnVivo, host_ws: Optional[WebSocket]
 ) -> None:
@@ -1780,12 +2105,12 @@ async def _terminar_partida(
             if jugador.es_invitado:
                 continue  # invitados: sin intentos
             try:
-                _guardar_intento_juego(db, pin, sala, jugador, total)
+                await asyncio.to_thread(_guardar_intento_juego_aislado, pin, sala, jugador, total)
                 resultados_guardados += 1
             except Exception:
-                db.rollback()
                 logger.exception("No se pudo guardar el intento de %s en la partida %s", jugador.student_id, pin)
 
+    db.expire_all()
     sesion = db.query(GameSession).filter(GameSession.id == pin).first() or sesion
     sesion.estado = "terminado"
     sesion.terminado_en = datetime.utcnow()
@@ -1889,6 +2214,7 @@ def crear_juego(
 ):
     """Docente/admin crea una sala a partir de un cuestionario (propio, de ejemplo, o cualquiera si
     es admin). Las preguntas se copian a la partida en este momento."""
+    _purgar_salas_abandonadas()
     cuestionario = _cuestionario_o_error(db, request.cuestionario_id, user, editar=False)
     if request.curso_id is not None:
         curso = _curso_o_error(db, request.curso_id, user)
@@ -1912,10 +2238,15 @@ def crear_juego(
     return CrearJuegoResponse(pin=pin, link=f"/juego/{pin}")
 
 
-@app.get("/juegos/{pin}", response_model=JuegoEstadoResponse)
+@app.get(
+    "/juegos/{pin}",
+    response_model=JuegoEstadoResponse,
+    dependencies=[Depends(_rate_limit("juegos_estado", 60, 60))],
+)
 def estado_juego(pin: str, db: Session = Depends(get_db)):
     """Pública (sin auth): la usa la pantalla de 'unirse' antes de loguearse al WS.
     PIN inexistente no es un 404: es una consulta de disponibilidad normal."""
+    _purgar_salas_abandonadas()
     sesion = db.query(GameSession).filter(GameSession.id == pin).first()
     if not sesion:
         return JuegoEstadoResponse(existe=False, estado=None, jugadores_conectados=0)
@@ -1969,8 +2300,8 @@ async def ws_juego_host(websocket: WebSocket, pin: str, token: Optional[str] = Q
             return
 
         sesion = db.query(GameSession).filter(GameSession.id == pin).first()
-        if not sesion or not sesion.preguntas_json or sesion.creado_por != user.username:
-            # Sala inexistente, o de otro docente: no debería poder controlarla.
+        if not sesion or not sesion.preguntas_json or (user.role != "admin" and sesion.creado_por != user.username):
+            # Sala inexistente, o de otro docente: no debería poder controlarla (admin sí puede).
             await _rechazar_ws(websocket, "La partida no existe")
             return
         if sesion.estado == "terminado":
@@ -1978,6 +2309,7 @@ async def ws_juego_host(websocket: WebSocket, pin: str, token: Optional[str] = Q
             return
         estado_db, index_db = sesion.estado, sesion.pregunta_actual_index
         sala = _obtener_sala(pin, sesion)
+        sala.ultima_actividad = time.monotonic()
     finally:
         db.close()
 
@@ -2053,6 +2385,14 @@ async def ws_juego_jugador(websocket: WebSocket, pin: str):
             primer_mensaje = await websocket.receive_json()
         except WebSocketDisconnect:
             return
+        except (ValueError, KeyError):
+            await websocket.send_json({
+                "tipo": "error",
+                "mensaje": "Formato de mensaje inválido (se esperaba JSON)",
+            })
+            await websocket.close(code=1008)
+            return
+        sala.ultima_actividad = time.monotonic()
 
         if not isinstance(primer_mensaje, dict):
             primer_mensaje = {}
@@ -2194,6 +2534,7 @@ def listar_juegos(
 ):
     """Historial de partidas (más nuevas primero). `participantes` incluye a los invitados; `curso` es
     {id, nombre, paralelo} o null si la partida no es de un curso."""
+    _purgar_salas_abandonadas()
     q = db.query(GameSession).filter(GameSession.preguntas_json.isnot(None))
     if user.role != "admin":
         q = q.filter(GameSession.creado_por == user.username)
@@ -2235,14 +2576,20 @@ def _detalle_juego(db: Session, user: AccountUser, pin: str) -> dict:
 
     distribucion = [[0] * len(p["opciones"]) for p in preguntas]
     correctas = [0] * len(preguntas)
-    for r in db.query(RespuestaJuego).join(
+    respuestas = db.query(RespuestaJuego).join(
         ParticipacionJuego, RespuestaJuego.participacion_id == ParticipacionJuego.id
-    ).filter(ParticipacionJuego.pin == pin).all():
+    ).filter(ParticipacionJuego.pin == pin).all()
+    for r in respuestas:
         if 0 <= r.pregunta_index < len(preguntas):
             if r.opcion_index is not None and 0 <= r.opcion_index < len(distribucion[r.pregunta_index]):
                 distribucion[r.pregunta_index][r.opcion_index] += 1
             if r.correcta:
                 correctas[r.pregunta_index] += 1
+
+    analisis_pedagogico = StudentAnalytics.analizar_partida_pedagogica(
+        preguntas, respuestas, participaciones
+    )
+    extra_por_pregunta = {item["index"]: item for item in analisis_pedagogico["por_pregunta"]}
 
     lanzadas = max((p.total_preguntas or 0 for p in participaciones), default=0)
     return {
@@ -2280,6 +2627,7 @@ def _detalle_juego(db: Session, user: AccountUser, pin: str) -> dict:
             {
                 "index": i,
                 "enunciado": q["enunciado"],
+                "tema": extra_por_pregunta.get(i, {}).get("tema", q.get("tema") or "General"),
                 "opciones": q["opciones"],
                 "correcta_index": q["correcta_index"],
                 "distribucion": distribucion[i],
@@ -2288,9 +2636,17 @@ def _detalle_juego(db: Session, user: AccountUser, pin: str) -> dict:
                     round(100 * correctas[i] / len(participaciones), 1)
                     if participaciones and i < lanzadas else None
                 ),
+                "tiempo_promedio_s": extra_por_pregunta.get(i, {}).get("tiempo_promedio_s"),
+                "sin_responder": extra_por_pregunta.get(i, {}).get("sin_responder", 0),
+                "distractor_dominante": extra_por_pregunta.get(i, {}).get("distractor_dominante"),
             }
             for i, q in enumerate(preguntas)
         ],
+        "analisis_pedagogico": {
+            "resumen_temas": analisis_pedagogico["resumen_temas"],
+            "recomendaciones_clase": analisis_pedagogico["recomendaciones_clase"],
+            "preguntas_criticas": analisis_pedagogico["preguntas_criticas"],
+        },
     }
 
 
@@ -2397,7 +2753,11 @@ def borrar_palabra_prohibida(palabra_id: int, db: Session = Depends(get_db)):
 
 # ============ CHAT CON EL AGENTE ============
 
-@app.post("/chatbot/mensaje", response_model=ChatMessageResponse)
+@app.post(
+    "/chatbot/mensaje",
+    response_model=ChatMessageResponse,
+    dependencies=[Depends(_rate_limit("chatbot_mensaje", 30, 60))],
+)
 def chatbot_mensaje(
     request: ChatMessageRequest,
     user: AccountUser = Depends(require_estudiante),
@@ -2406,9 +2766,6 @@ def chatbot_mensaje(
     """Conversación con memoria interna del estudiante de la sesión."""
     estudiante = _perfil_estudiante(db, user)
     student_id = estudiante.student_id
-
-
-    db.commit()
 
     db.add(AgentMessage(
         student_id=student_id,
@@ -2420,16 +2777,27 @@ def chatbot_mensaje(
 
     historial_db = db.query(AgentMessage).filter(
         AgentMessage.student_id == student_id
-    ).order_by(AgentMessage.fecha.desc()).limit(8).all()
+    ).order_by(AgentMessage.fecha.desc(), AgentMessage.id.desc()).limit(8).all()
 
     historial = [
         {"rol": item.rol, "mensaje": item.mensaje}
         for item in reversed(historial_db)
     ]
 
+    total_intentos = db.query(AttemptHistory).filter(
+        AttemptHistory.student_id == student_id
+    ).count()
+
     intentos_recientes = db.query(AttemptHistory).filter(
         AttemptHistory.student_id == student_id
-    ).order_by(AttemptHistory.fecha.desc()).limit(3).all()
+    ).order_by(AttemptHistory.fecha.desc(), AttemptHistory.id.desc()).limit(3).all()
+
+    analisis_tendencia = StudentAnalytics.analizar_tendencia(db, student_id)
+    patrones = StudentAnalytics.detectar_patrones_error(db, student_id)
+    promedio = StudentAnalytics.calcular_promedio_desempeno(db, student_id)
+    diagnostico = StudentAnalytics.diagnosticar_estudiante(db, student_id)
+    errores_frecuentes = patrones["errores_frecuentes"]
+    tendencia = analisis_tendencia["tendencia"]
 
     contexto_parts = []
     if estudiante.nombre:
@@ -2437,17 +2805,43 @@ def chatbot_mensaje(
     contexto_parts.append(f"Nivel: {estudiante.nivel_actual}")
     contexto_parts.append(f"Puntos totales: {estudiante.puntos_totales}")
     contexto_parts.append(f"Racha: {estudiante.racha_dias}")
-    if intentos_recientes:
+    if total_intentos > 0:
+        contexto_parts.append(f"Intentos: {total_intentos}")
+        contexto_parts.append(f"Promedio: {promedio}")
+        contexto_parts.append(f"Tendencia: {tendencia}")
         contexto_parts.append(
             "Ultimos puntajes: " + ", ".join(str(int(x.puntaje)) for x in intentos_recientes)
         )
+    if errores_frecuentes:
+        contexto_parts.append("Errores frecuentes: " + ", ".join(errores_frecuentes))
+    perfil_vel = diagnostico.get("perfil_velocidad") or {}
+    if perfil_vel.get("perfil") and perfil_vel.get("perfil") != "sin_datos":
+        contexto_parts.append(f"Ritmo: {perfil_vel['etiqueta']}")
+    if diagnostico.get("plan_estudio"):
+        contexto_parts.append(f"Prioridad: {diagnostico['plan_estudio'][0]['titulo']}")
 
     contexto_estudiante = " | ".join(contexto_parts)
+    perfil_estudiante = {
+        "nombre": estudiante.nombre,
+        "nivel_actual": estudiante.nivel_actual,
+        "promedio": promedio,
+        "tendencia": tendencia,
+        "errores_frecuentes": errores_frecuentes,
+        "racha_dias": estudiante.racha_dias,
+        "puntos_totales": estudiante.puntos_totales,
+        "total_intentos": total_intentos,
+        "plan_estudio": diagnostico["plan_estudio"],
+        "dominio_temas": diagnostico["dominio_temas"],
+        "errores_detallados": diagnostico["errores_detallados"],
+        "perfil_velocidad": diagnostico["perfil_velocidad"],
+        "diagnostico": diagnostico,
+    }
 
     respuesta = get_ai_engine(db).generar_respuesta_chat(
         mensaje_usuario=request.mensaje,
         historial=historial,
         contexto_estudiante=contexto_estudiante,
+        perfil_estudiante=perfil_estudiante,
     )
 
     db.add(AgentMessage(
@@ -2472,49 +2866,151 @@ def chatbot_mensaje(
 
 
 PLANTILLA_CARGA = Path(__file__).resolve().parent / "plantilla_carga_resultados.xlsx"
+CARGA_MASIVA_MAX_BYTES = 5 * 1024 * 1024  # 5 MB
+CARGA_MASIVA_MAX_FILAS = 2000
+CARGA_MASIVA_MAX_FILAS_ESCANEADAS = 10000
+
+
+def _construir_plantilla_resultados() -> bytes:
+    """Genera la plantilla .xlsx para carga masiva de resultados con hojas 'Resultados' e 'Instrucciones'."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    libro = Workbook()
+    hoja = libro.active
+    hoja.title = "Resultados"
+    columnas = ["usuario", "cedula", "materia", "tema", "puntaje", "tiempo_respuesta", "errores", "fecha"]
+    hoja.append(columnas)
+    relleno = PatternFill("solid", start_color="3D6B52", end_color="3D6B52")
+    for celda in hoja[1]:
+        celda.font = Font(bold=True, color="FFFFFF")
+        celda.fill = relleno
+        celda.alignment = Alignment(horizontal="center", vertical="center")
+    hoja.freeze_panes = "A2"
+    for letra, ancho in zip("ABCDEFGH", (18, 16, 22, 24, 12, 18, 28, 14)):
+        hoja.column_dimensions[letra].width = ancho
+    for fila in range(2, CARGA_MASIVA_MAX_FILAS + 2):
+        hoja.cell(row=fila, column=2).number_format = "@"
+
+    ayuda = libro.create_sheet("Instrucciones")
+    ayuda.column_dimensions["A"].width = 18
+    ayuda.column_dimensions["B"].width = 16
+    ayuda.column_dimensions["C"].width = 64
+    ayuda.column_dimensions["D"].width = 26
+    ayuda.append(["Carga masiva de resultados"])
+    ayuda["A1"].font = Font(bold=True, size=14)
+    ayuda.append([])
+    ayuda.append(["Llena la hoja «Resultados» (una fila por intento), guarda el archivo y súbelo en la pestaña Carga masiva."])
+    ayuda.append([])
+    ayuda.append(["Columna", "Obligatorio", "Formato", "Ejemplo"])
+    for celda in ayuda[5]:
+        celda.font = Font(bold=True, color="FFFFFF")
+        celda.fill = relleno
+    for fila in (
+        ["usuario", "Sí (o cédula)", "Usuario del estudiante registrado (sin distinguir mayúsculas). Basta con llenar usuario O cédula.", "mperez"],
+        ["cedula", "Sí (o usuario)", "Cédula de 10 dígitos del estudiante registrado. Opcional si ya indicaste usuario.", "1710034065"],
+        ["materia", "Sí", "Nombre de la materia o asignatura.", "Matemáticas"],
+        ["tema", "Sí", "Tema evaluado en la actividad o quiz.", "Ecuaciones"],
+        ["puntaje", "Sí", "Número entre 0 y 100.", "85"],
+        ["tiempo_respuesta", "No", "Tiempo promedio en segundos (opcional).", "42.5"],
+        ["errores", "No", "Temas o errores separados por coma (opcional).", "Signos, Despeje"],
+        ["fecha", "No", "Formato YYYY-MM-DD (opcional; si se omite usa la fecha actual).", "2026-03-15"],
+    ):
+        ayuda.append(fila)
+    for fila in ayuda.iter_rows(min_row=6, max_row=13):
+        fila[2].alignment = Alignment(wrap_text=True, vertical="top")
+    ayuda.append([])
+    ayuda.append(["Ejemplo (no se importa; la importación solo lee la hoja «Resultados»)"])
+    ayuda[ayuda.max_row][0].font = Font(bold=True)
+    ayuda.append(columnas)
+    for celda in ayuda[ayuda.max_row]:
+        celda.font = Font(bold=True)
+    ayuda.append(["mperez", "", "Matemáticas", "Ecuaciones", 85, 42.5, "Signos, Despeje", "2026-03-15"])
+    ayuda.append(["", "1710034065", "Historia", "Independencia", 92, 30, "", ""])
+
+    buffer = io.BytesIO()
+    libro.save(buffer)
+    return buffer.getvalue()
 
 
 @app.get("/docente/carga-masiva/plantilla", dependencies=[Depends(require_docente)])
 def descargar_plantilla_carga():
-    """Plantilla de Excel para la carga masiva de resultados."""
-    if not PLANTILLA_CARGA.is_file():
-        raise HTTPException(status_code=404, detail="La plantilla no está disponible")
-    return FileResponse(
-        PLANTILLA_CARGA, filename="plantilla_carga_resultados.xlsx",
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    """Plantilla de Excel para la carga masiva de resultados (usa usuario o cédula)."""
+    return Response(
+        content=_construir_plantilla_resultados(),
+        media_type=estudiantes_carga.XLSX_MIME,
+        headers={"Content-Disposition": 'attachment; filename="plantilla_carga_resultados.xlsx"'},
     )
 
 
 def _valor_fila(fila: dict, columna: str):
-    """Busca el valor de una columna por nombre, case-insensitive."""
+    """Busca el valor de una columna por nombre, case-insensitive y sin tildes."""
+    objetivo = estudiantes_carga._encabezado(columna)
     for key, value in fila.items():
-        if key and str(key).strip().lower() == columna:
+        if key and estudiantes_carga._encabezado(key) == objetivo:
             return value
     return None
 
 
 def _leer_filas_archivo(filename: str, contenido: bytes) -> list:
     """Parsea un .xlsx o .csv y devuelve una lista de dicts (una por fila, header -> valor)."""
+    if len(contenido) > CARGA_MASIVA_MAX_BYTES:
+        raise ValueError("El archivo es demasiado grande (máximo 5 MB)")
+    if not contenido:
+        raise ValueError("El archivo está vacío")
+
     extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
     if extension == "xlsx":
         import openpyxl
 
-        hoja = openpyxl.load_workbook(io.BytesIO(contenido), data_only=True).active
+        try:
+            libro = openpyxl.load_workbook(io.BytesIO(contenido), data_only=True)
+        except Exception:
+            raise ValueError("No se pudo leer el archivo: no parece un .xlsx válido")
+        hoja = libro["Resultados"] if "Resultados" in libro.sheetnames else libro.active
+        if hoja is None:
+            raise ValueError("El archivo Excel no contiene hojas válidas")
         filas_iter = hoja.iter_rows(values_only=True)
         headers = [str(h).strip() if h is not None else "" for h in (next(filas_iter, None) or [])]
         filas = []
-        for fila in filas_iter:
-            if fila is None or all(v is None for v in fila):
+        for escaneadas, fila in enumerate(filas_iter, start=1):
+            if escaneadas > CARGA_MASIVA_MAX_FILAS_ESCANEADAS:
+                raise ValueError("El archivo tiene demasiadas filas")
+            if fila is None or all(v is None or str(v).strip() == "" for v in fila):
                 continue
             filas.append({headers[i]: fila[i] for i in range(len(headers)) if i < len(fila)})
+            if len(filas) > CARGA_MASIVA_MAX_FILAS:
+                raise ValueError(f"El archivo supera el máximo de {CARGA_MASIVA_MAX_FILAS} filas con datos")
         return filas
 
     if extension == "csv":
-        texto = contenido.decode("utf-8-sig")
-        return [dict(fila) for fila in csv.DictReader(io.StringIO(texto))]
+        try:
+            texto = contenido.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            try:
+                texto = contenido.decode("latin-1")
+            except Exception:
+                raise ValueError("No se pudo decodificar el archivo CSV")
+        if not texto.strip():
+            raise ValueError("El archivo está vacío")
+        primera = texto.splitlines()[0]
+        delimitador = ";" if primera.count(";") > primera.count(",") else ","
+        try:
+            filas = []
+            for fila in csv.DictReader(io.StringIO(texto), delimiter=delimitador):
+                if not fila or all(v is None or str(v).strip() == "" for v in fila.values()):
+                    continue
+                filas.append(dict(fila))
+                if len(filas) > CARGA_MASIVA_MAX_FILAS:
+                    raise ValueError(f"El archivo supera el máximo de {CARGA_MASIVA_MAX_FILAS} filas con datos")
+            return filas
+        except ValueError:
+            raise
+        except Exception:
+            raise ValueError("No se pudo leer el archivo CSV")
 
-    raise ValueError(f"Extensión de archivo no soportada: .{extension or '(sin extensión)'}")
+    raise ValueError(f"Extensión de archivo no soportada: .{extension or '(sin extensión)'}. Usa .xlsx o .csv")
 
 
 def _external_event_id_determinista(filename: str, numero_fila: int, student_id: str) -> str:
@@ -2538,15 +3034,35 @@ def carga_manual_upload(
     Carga masiva de resultados de un quiz exportado a Excel/CSV.
     Procesa fila por fila y es tolerante a fallos parciales: una fila inválida se reporta
     como error pero no aborta el resto del archivo.
-    Columnas esperadas (case-insensitive): student_id, nombre (opcional), materia, tema,
-    puntaje, tiempo_respuesta (opcional), errores (opcional, separados por coma),
-    fecha (opcional, formato YYYY-MM-DD; si se omite, usa la fecha/hora actual).
+    Columnas esperadas (case-insensitive): usuario o cedula (o student_id legado),
+    nombre (opcional), materia, tema, puntaje, tiempo_respuesta (opcional),
+    errores (opcional, separados por coma), fecha (opcional, formato YYYY-MM-DD).
     """
     matriculados = None
+    permitidos = None
     if curso_id is not None:
         _curso_o_error(db, curso_id, user)
         matriculados = set(cursos_svc.ids_matriculados(db, curso_id))
-    contenido = archivo.file.read()
+    elif user.role != "admin":
+        permitidos = _ids_estudiantes_de_docente(db, user.id)
+
+    alcance_docente = matriculados if matriculados is not None else permitidos
+    msg_fuera_alcance = (
+        "El estudiante no está matriculado en el curso indicado"
+        if matriculados is not None
+        else "El estudiante no pertenece a ninguno de tus cursos"
+    )
+
+    def _visible(cuenta):
+        if cuenta is None:
+            return None
+        if user.role != "admin" and auth.student_id_de_usuario(cuenta.username) not in alcance_docente:
+            return None
+        return cuenta
+
+    contenido = archivo.file.read(CARGA_MASIVA_MAX_BYTES + 1)
+    if len(contenido) > CARGA_MASIVA_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="El archivo es demasiado grande (máximo 5 MB)")
     try:
         filas = _leer_filas_archivo(archivo.filename or "", contenido)
     except ValueError as exc:
@@ -2557,13 +3073,56 @@ def carga_manual_upload(
 
     for indice, fila in enumerate(filas, start=1):
         try:
-            student_id = _valor_fila(fila, "student_id")
+            usuario_crudo = _valor_fila(fila, "usuario")
+            cedula_cruda = _valor_fila(fila, "cedula")
+            student_id_crudo = _valor_fila(fila, "student_id")
             materia = _valor_fila(fila, "materia")
             tema = _valor_fila(fila, "tema")
             puntaje = _valor_fila(fila, "puntaje")
 
-            if not student_id or not str(student_id).strip():
-                raise ValueError("student_id es obligatorio")
+            usuario_txt = str(usuario_crudo).strip() if usuario_crudo is not None else ""
+            cedula_txt = estudiantes_carga.normalizar_cedula(cedula_cruda)
+            student_id_txt = str(student_id_crudo).strip() if student_id_crudo is not None else ""
+
+            nombre = _valor_fila(fila, "nombre")
+            nombre_resuelto = str(nombre).strip() if nombre and str(nombre).strip() else None
+
+            if usuario_txt or cedula_txt:
+                cuenta_u = _visible(integraciones.buscar_estudiante(db, usuario_txt, None)) if usuario_txt else None
+                cuenta_c = _visible(integraciones.buscar_estudiante(db, None, cedula_txt)) if cedula_txt else None
+                if usuario_txt and cedula_txt:
+                    if cuenta_u is None and cuenta_c is None:
+                        raise ValueError(
+                            msg_fuera_alcance
+                            if user.role != "admin"
+                            else "No se encontró ningún estudiante registrado con el usuario o la cédula indicados"
+                        )
+                    if cuenta_u is None or cuenta_c is None or cuenta_u.id != cuenta_c.id:
+                        raise ValueError("El usuario y la cédula no corresponden al mismo estudiante")
+                    cuenta = cuenta_u
+                else:
+                    cuenta = cuenta_u if usuario_txt else cuenta_c
+                    if cuenta is None:
+                        raise ValueError(
+                            msg_fuera_alcance
+                            if user.role != "admin"
+                            else "No se encontró ningún estudiante registrado con el usuario o la cédula indicados"
+                        )
+                student_id = auth.student_id_de_usuario(cuenta.username)
+                if matriculados is not None and student_id not in matriculados:
+                    raise ValueError("El estudiante no está matriculado en el curso indicado")
+                perfil = _perfil_estudiante(db, cuenta)
+                if not nombre_resuelto:
+                    nombre_resuelto = perfil.nombre
+            elif student_id_txt:
+                student_id = student_id_txt
+                if matriculados is not None and student_id not in matriculados:
+                    raise ValueError("El estudiante no está matriculado en el curso indicado")
+                if permitidos is not None and student_id not in permitidos:
+                    raise ValueError("El estudiante no pertenece a ninguno de tus cursos")
+            else:
+                raise ValueError("Debes indicar usuario, cédula o student_id")
+
             if not materia or not str(materia).strip():
                 raise ValueError("materia es obligatoria")
             if not tema or not str(tema).strip():
@@ -2571,12 +3130,12 @@ def carga_manual_upload(
             if puntaje is None or str(puntaje).strip() == "":
                 raise ValueError("puntaje es obligatorio")
 
-            student_id = str(student_id).strip()
-            if matriculados is not None and student_id not in matriculados:
-                raise ValueError("El estudiante no está matriculado en el curso indicado")
-
-            nombre = _valor_fila(fila, "nombre")
-            tiempo_respuesta = _valor_fila(fila, "tiempo_respuesta")
+            tiempo_respuesta_crudo = _valor_fila(fila, "tiempo_respuesta")
+            tiempo_respuesta = (
+                float(str(tiempo_respuesta_crudo).strip())
+                if tiempo_respuesta_crudo is not None and str(tiempo_respuesta_crudo).strip() != ""
+                else None
+            )
             errores_crudo = _valor_fila(fila, "errores")
             errores_lista = None
             if errores_crudo and str(errores_crudo).strip():
@@ -2600,9 +3159,9 @@ def carga_manual_upload(
 
             intento = StudentAttemptRequest(
                 student_id=student_id,
-                nombre=str(nombre).strip() if nombre else None,
+                nombre=nombre_resuelto,
                 puntaje=float(puntaje),
-                tiempo_respuesta=float(tiempo_respuesta) if tiempo_respuesta not in (None, "") else None,
+                tiempo_respuesta=tiempo_respuesta,
                 errores=errores_lista,
                 tema=str(tema).strip(),
                 materia=str(materia).strip(),
@@ -2611,7 +3170,7 @@ def carga_manual_upload(
             )
             # Reusa _procesar_intento_con_idempotencia (y no _procesar_intento directo) para
             # heredar el mismo dedupe por external_event_id que ya usa /estudiante/intento.
-            _procesar_intento_con_idempotencia(intento, db)
+            _procesar_intento_con_idempotencia(intento, db, origen="carga_masiva")
             exitosas += 1
         except HTTPException as exc:
             errores_reporte.append({"fila": indice, "motivo": str(exc.detail)})

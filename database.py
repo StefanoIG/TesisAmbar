@@ -1,13 +1,47 @@
 """
 Configuración de base de datos - Soporta SQLite y PostgreSQL
 """
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 import os
+from urllib.parse import urlsplit, urlunsplit
 from dotenv import load_dotenv
 
 load_dotenv()
+
+
+def configure_sqlite_engine(target_engine, database_url: str) -> None:
+    """Activa integridad referencial (foreign_keys=ON) y WAL en SQLite de archivo (omite WAL en :memory:)."""
+    is_memory = ":memory:" in database_url or database_url.rstrip("/") == "sqlite:"
+
+    @event.listens_for(target_engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+            if not is_memory:
+                cursor.execute("PRAGMA journal_mode=WAL")
+        finally:
+            cursor.close()
+
+
+def mask_database_url(url: str) -> str:
+    """Enmascara cualquier credencial presente en una URL de base de datos."""
+    parts = urlsplit(url)
+    if not parts.username and not parts.password:
+        return url
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = f":{parts.port}" if parts.port is not None else ""
+    user = parts.username or ""
+    if parts.password is not None:
+        netloc = f"{user}:***@{host}{port}"
+    else:
+        netloc = f"{user}@{host}{port}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
 
 # Detectar qué BD usar
 DB_TYPE = os.getenv("DB_TYPE", "sqlite")  # "sqlite" o "postgresql"
@@ -20,6 +54,7 @@ if DB_TYPE == "sqlite":
         connect_args={"check_same_thread": False},
         echo=False
     )
+    configure_sqlite_engine(engine, DATABASE_URL)
 elif DB_TYPE == "postgresql":
     # PostgreSQL - Servidor remoto o local
     # Variables de entorno o valores por defecto
@@ -59,10 +94,8 @@ def init_db():
 
 # Información de conexión
 def get_db_info():
-    """Retorna información de conexión actual"""
-    password = os.getenv("DB_PASSWORD", "")
-    url = DATABASE_URL.replace(password, "***") if password else DATABASE_URL
+    """Retorna información de conexión actual con credenciales enmascaradas."""
     return {
         "tipo": DB_TYPE,
-        "url": url
+        "url": mask_database_url(DATABASE_URL),
     }

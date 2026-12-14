@@ -3,6 +3,7 @@ import os
 import sys
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -41,6 +42,13 @@ class AdminDocentesTests(unittest.TestCase):
         cls.client.close()
         main.app.dependency_overrides.pop(get_db, None)
         cls.engine.dispose()
+
+    def setUp(self):
+        main.reset_rate_limiter()
+        rl = patch.dict(os.environ, {"RATE_LIMIT_ENABLED": "0"})
+        rl.start()
+        self.addCleanup(rl.stop)
+        self.addCleanup(main.reset_rate_limiter)
 
     def tearDown(self):
         with self.factory() as session:

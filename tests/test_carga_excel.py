@@ -5,6 +5,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -82,16 +83,21 @@ class CargaExcelTests(unittest.TestCase):
         cls.engine.dispose()
 
     def setUp(self):
+        main.reset_rate_limiter()
+        rl = patch.dict(os.environ, {"RATE_LIMIT_ENABLED": "0"})
+        rl.start()
+        self.addCleanup(rl.stop)
+        self.addCleanup(main.reset_rate_limiter)
         self.addCleanup(self._limpiar_cuentas)
         password_hash, password_salt = auth.create_password("clave-test")
         with self.factory() as session:
             session.add(AccountUser(
-                username="profe-test", password_hash=password_hash,
-                password_salt=password_salt, role="docente", activo=True,
+                username="admin-carga", password_hash=password_hash,
+                password_salt=password_salt, role="admin", activo=True,
             ))
             session.commit()
         login = self.client.post(
-            "/auth/login", json={"username": "profe-test", "password": "clave-test"}
+            "/auth/login", json={"username": "admin-carga", "password": "clave-test"}
         )
         self.token = login.json()["token"]
         self.headers = {"Authorization": f"Bearer {self.token}"}

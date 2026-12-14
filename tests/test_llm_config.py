@@ -89,7 +89,7 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
                 result = engine._generate_openai_compatible("prompt de prueba")
 
             mock_openai_cls.assert_called_once_with(
-                api_key="sk-generic-123", base_url="https://api.groq.com/openai/v1"
+                api_key="sk-generic-123", base_url="https://api.groq.com/openai/v1", timeout=20.0
             )
             self.assertEqual(result, {"mensaje": "ok", "recomendacion": "ok2"})
 
@@ -138,6 +138,13 @@ class AdminLlmConfigEndpointTests(unittest.TestCase):
         cls.client.close()
         main.app.dependency_overrides.pop(get_db, None)
         cls.engine.dispose()
+
+    def setUp(self):
+        main.reset_rate_limiter()
+        rl = patch.dict(os.environ, {"RATE_LIMIT_ENABLED": "0"})
+        rl.start()
+        self.addCleanup(rl.stop)
+        self.addCleanup(main.reset_rate_limiter)
 
     def tearDown(self):
         with self.factory() as session:

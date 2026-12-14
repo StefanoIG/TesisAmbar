@@ -215,16 +215,26 @@ class FiltrosPorCursoTests(ApiTestCase):
 
     def test_estudiantes_resumen_y_alertas_por_curso(self):
         h = self.h(self.docente)
-        self.assertEqual(len(self.client.get("/docente/estudiantes", headers=h).json()), 2)
+        admin = self.crear_cuenta("jefe_filtros", role="admin")
+        profe_b = self.crear_cuenta("profe_sin_matriculas", role="docente")
+
+        # Docente solo ve estudiantes matriculados en SUS cursos (ana); admin ve todos (ana y luis); otro docente ve [].
+        self.assertEqual([f["usuario"] for f in self.client.get("/docente/estudiantes", headers=h).json()], ["ana"])
+        self.assertEqual(len(self.client.get("/docente/estudiantes", headers=self.h(admin)).json()), 2)
+        self.assertEqual(self.client.get("/docente/estudiantes", headers=self.h(profe_b)).json(), [])
+
         self.assertEqual(
             [f["usuario"] for f in self.client.get(f"/docente/estudiantes?curso_id={self.curso['id']}", headers=h).json()], ["ana"]
         )
         self.assertEqual(self.client.get(f"/docente/estudiantes?curso_id={self.otro['id']}", headers=h).json(), [])
         resumen = self.client.get(f"/docente/resumen-curso?curso_id={self.curso['id']}", headers=h).json()
         self.assertEqual((resumen["total_estudiantes"], resumen["estudiantes"][0]["student_id"]), (1, "est-ana"))
-        self.assertEqual(self.client.get("/docente/resumen-curso", headers=h).json()["total_estudiantes"], 2)
+        self.assertEqual(self.client.get("/docente/resumen-curso", headers=h).json()["total_estudiantes"], 1)
+        self.assertEqual(self.client.get("/docente/resumen-curso", headers=self.h(admin)).json()["total_estudiantes"], 2)
+        self.assertEqual(self.client.get("/docente/resumen-curso?student_ids=est-ana,est-luis", headers=self.h(profe_b)).json()["total_estudiantes"], 0)
         alertas = self.client.get(f"/docente/alertas?curso_id={self.curso['id']}", headers=h).json()
         self.assertEqual([a["student_id"] for a in alertas["estudiantes_en_riesgo"]], ["est-ana"])
+        self.assertEqual(self.client.get("/docente/alertas?student_ids=est-ana,est-luis", headers=self.h(profe_b)).json()["total_alertas"], 0)
         # student_ids se acota a la matrícula
         r = self.client.get(f"/docente/resumen-curso?curso_id={self.curso['id']}&student_ids=est-ana,est-luis", headers=h).json()
         self.assertEqual(r["total_estudiantes"], 1)

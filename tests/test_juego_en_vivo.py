@@ -65,6 +65,13 @@ class JuegoEnVivoTests(unittest.TestCase):
         main.app.dependency_overrides.pop(get_db, None)
         cls.engine.dispose()
 
+    def setUp(self):
+        main.reset_rate_limiter()
+        rl = mock.patch.dict(os.environ, {"RATE_LIMIT_ENABLED": "0"})
+        rl.start()
+        self.addCleanup(rl.stop)
+        self.addCleanup(main.reset_rate_limiter)
+
     def tearDown(self):
         main._juegos_en_memoria.clear()
         with self.factory() as session:

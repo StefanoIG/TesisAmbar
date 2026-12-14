@@ -60,6 +60,13 @@ class LoginTests(unittest.TestCase):
             session.refresh(user)
             return user.id
 
+    def setUp(self):
+        main.reset_rate_limiter()
+        rl = patch.dict(os.environ, {"RATE_LIMIT_ENABLED": "0"})
+        rl.start()
+        self.addCleanup(rl.stop)
+        self.addCleanup(main.reset_rate_limiter)
+
     def tearDown(self):
         with self.factory() as session:
             session.query(UserSession).delete()

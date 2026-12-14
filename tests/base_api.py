@@ -43,6 +43,12 @@ class ApiTestCase(unittest.TestCase):
         cls.engine.dispose()
 
     def setUp(self):
+        # Evitar falsos 429 entre tests (en especial bajo unittest, sin PYTEST_CURRENT_TEST).
+        main.reset_rate_limiter()
+        rl_patcher = mock.patch.dict(os.environ, {"RATE_LIMIT_ENABLED": "0"})
+        rl_patcher.start()
+        self.addCleanup(rl_patcher.stop)
+        self.addCleanup(main.reset_rate_limiter)
         # Sin red ni LLM: el feedback sale de las reglas base.
         ai = mock.Mock()
         ai.generar_feedback.side_effect = lambda **kw: {

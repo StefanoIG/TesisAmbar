@@ -83,8 +83,8 @@ class MeResponse(BaseModel):
 
 class CrearDocenteRequest(BaseModel):
     """Request de admin para crear una cuenta de docente/admin"""
-    username: str = Field(..., min_length=1)
-    password: str = Field(..., min_length=1)
+    username: str = Field(..., min_length=1, max_length=60)
+    password: str = Field(..., min_length=6, max_length=128)
     role: str = Field("docente", pattern="^(docente|admin)$")
 
 
@@ -128,7 +128,7 @@ class LlmConfigUpdateRequest(BaseModel):
 
 class ChatMessageRequest(BaseModel):
     """Request para conversar con el agente educativo"""
-    mensaje: str = Field(..., min_length=1, example="¿Qué debo repasar de Matemática?")
+    mensaje: str = Field(..., min_length=1, max_length=2000, example="¿Qué debo repasar de Matemática?")
 
 
 class ChatMessageResponse(BaseModel):
@@ -222,6 +222,7 @@ class CursoIn(BaseModel):
     paralelo: Optional[str] = None
     periodo: Optional[str] = None
     docente_id: Optional[int] = None
+    activo: Optional[bool] = None
 
 
 class UnirseCursoRequest(BaseModel):

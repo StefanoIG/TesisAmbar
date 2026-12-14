@@ -100,11 +100,27 @@ class EndpointsEstudianteTests(ApiTestCase):
         est = self.client.get("/estudiante/estadisticas", params={"student_id": "est-luis"}, headers=self.h(ana["token"]))
         self.assertEqual(est.json()["perfil"]["student_id"], "est-ana")
 
-    def test_docente_y_admin_leen_cualquier_estudiante(self):
+    def test_docente_solo_lee_estudiantes_de_sus_cursos_y_admin_lee_todos(self):
         ana = self.registrar("ana")
         self.client.post("/estudiante/intento", headers=self.h(ana["token"]), json={"puntaje": 60})
-        for rol in ("docente", "admin"):
-            token = self.crear_cuenta(f"{rol}_x", role=rol)
+
+        admin = self.crear_cuenta("admin_x", role="admin")
+        docente = self.crear_cuenta("docente_x", role="docente")
+        otro_docente = self.crear_cuenta("docente_y", role="docente")
+
+        # Antes de matricularse, un docente no puede ver a Ana (403); el admin sí (200).
+        self.assertEqual(
+            self.client.get("/estudiante/historial", params={"student_id": "est-ana"}, headers=self.h(docente)).status_code, 403
+        )
+        self.assertEqual(
+            self.client.get("/estudiante/estadisticas", params={"student_id": "est-ana"}, headers=self.h(docente)).status_code, 403
+        )
+
+        # Al matricularse en un curso del docente, ese docente sí puede consultarla; otro docente sigue recibiendo 403.
+        curso = self.crear_curso(docente, nombre="Matemáticas")
+        self.client.post("/estudiante/cursos/unirse", headers=self.h(ana["token"]), json={"codigo": curso["codigo_inscripcion"]})
+
+        for token in (docente, admin):
             r = self.client.get("/estudiante/historial", params={"student_id": "est-ana"}, headers=self.h(token))
             self.assertEqual(r.status_code, 200)
             self.assertEqual(r.json()["student_id"], "est-ana")
@@ -115,6 +131,10 @@ class EndpointsEstudianteTests(ApiTestCase):
                 self.client.get("/estudiante/historial", params={"student_id": "nadie"}, headers=self.h(token)).status_code, 404
             )
 
+        self.assertEqual(
+            self.client.get("/estudiante/historial", params={"student_id": "est-ana"}, headers=self.h(otro_docente)).status_code, 403
+        )
+
     def test_chat_mensaje_con_sesion(self):
         ana = self.registrar("ana")
         r = self.client.post("/chatbot/mensaje", headers=self.h(ana["token"]), json={"mensaje": "Hola"})
@@ -124,10 +144,20 @@ class EndpointsEstudianteTests(ApiTestCase):
 
     def test_docente_estudiantes_lista_con_intentos_y_promedio(self):
         ana = self.registrar("ana", nombre="Ana Pérez")
-        self.registrar("luis", nombre="Luis Mora")
+        luis = self.registrar("luis", nombre="Luis Mora")
         for p in (80, 60):
             self.client.post("/estudiante/intento", headers=self.h(ana["token"]), json={"puntaje": p})
         docente = self.crear_cuenta("profe", role="docente")
+        otro_docente = self.crear_cuenta("profe_sin_cursos", role="docente")
+        admin = self.crear_cuenta("admin_lista", role="admin")
+
+        curso = self.crear_curso(docente, nombre="Álgebra")
+        for est in (ana, luis):
+            self.client.post(
+                "/estudiante/cursos/unirse", headers=self.h(est["token"]),
+                json={"codigo": curso["codigo_inscripcion"]},
+            )
+
         r = self.client.get("/docente/estudiantes", headers=self.h(docente))
         self.assertEqual(r.status_code, 200)
         filas = {f["usuario"]: f for f in r.json()}
@@ -136,6 +166,8 @@ class EndpointsEstudianteTests(ApiTestCase):
             "intentos": 2, "promedio": 70.0,
         })
         self.assertEqual(filas["luis"]["intentos"], 0)
+        self.assertEqual(self.client.get("/docente/estudiantes", headers=self.h(otro_docente)).json(), [])
+        self.assertEqual(len(self.client.get("/docente/estudiantes", headers=self.h(admin)).json()), 2)
         self.assertEqual(self.client.get("/docente/estudiantes").status_code, 401)
 
     def test_cors_ya_no_acepta_device_key(self):
