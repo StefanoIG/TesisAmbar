@@ -211,6 +211,35 @@ class StudentProgressResponse(BaseModel):
     tendencia: str  # "mejorando", "estable", "bajando"
 
 
+class CrearJuegoResponse(BaseModel):
+    """Respuesta al crear una sala de juego en vivo"""
+    pin: str
+    link: str
+
+
+class JuegoEstadoResponse(BaseModel):
+    """Consulta pública de disponibilidad de una sala (pantalla de 'unirse')"""
+    existe: bool
+    estado: Optional[str] = None
+    jugadores_conectados: int = 0
+
+
+class BannedNicknameRequest(BaseModel):
+    """Request de admin para agregar una palabra prohibida en apodos"""
+    palabra: str = Field(..., min_length=1)
+
+
+class BannedNicknameResponse(BaseModel):
+    """Palabra prohibida, tal como queda en BD (siempre en minúscula)"""
+    id: int
+    palabra: str
+    creado_por: Optional[str] = None
+    creado_en: datetime
+
+    class Config:
+        from_attributes = True
+
+
 class StudentProfileResponse(BaseModel):
     """Perfil completo del estudiante"""
     student_id: str

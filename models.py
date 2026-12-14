@@ -158,6 +158,35 @@ class AppConfig(Base):
         return f"<AppConfig {self.clave}>"
 
 
+class BannedNickname(Base):
+    """Palabra prohibida en apodos del juego en vivo (CRUD de admin)."""
+    __tablename__ = "banned_nicknames"
+
+    id = Column(Integer, primary_key=True, index=True)
+    palabra = Column(String, unique=True, index=True)  # siempre en minúscula
+    creado_por = Column(String, nullable=True)
+    creado_en = Column(DateTime, default=datetime.utcnow)
+
+    def __repr__(self):
+        return f"<BannedNickname {self.palabra}>"
+
+
+class GameSession(Base):
+    """Sala de juego en vivo tipo Kahoot. Jugadores/respuestas son estado efímero
+    en memoria (ver main.py); acá solo se persiste lo necesario para controlarla
+    entre reinicios/reconexiones del host: el PIN, quién la creó y su estado."""
+    __tablename__ = "game_sessions"
+
+    id = Column(String, primary_key=True)  # el PIN, 6 dígitos
+    creado_por = Column(String, nullable=False)
+    estado = Column(String, default="lobby")  # lobby | jugando | terminado
+    pregunta_actual_index = Column(Integer, default=0)
+    creado_en = Column(DateTime, default=datetime.utcnow)
+
+    def __repr__(self):
+        return f"<GameSession {self.id} - {self.estado}>"
+
+
 @event.listens_for(Base.metadata, "before_create")
 def migrate_attempt_history(metadata, connection, **kwargs):
     """Add optional attempt fields when create_all opens an existing database."""

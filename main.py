@@ -1,16 +1,24 @@
-from fastapi import FastAPI, Depends, Header, HTTPException, Query, UploadFile, File
+from fastapi import (
+    FastAPI, Depends, Header, HTTPException, Query, UploadFile, File,
+    WebSocket, WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 from typing import Optional
+import asyncio
 import csv
 import hashlib
 import io
 import json
+import random
 
 import auth
 from database import SessionLocal, get_db, init_db, get_db_info
-from models import AccountUser, AppConfig, IntegrationToken, StudentProfile, AttemptHistory, Achievement, DailyStreak, AgentMessage
+from models import (
+    AccountUser, AppConfig, IntegrationToken, StudentProfile, AttemptHistory,
+    Achievement, DailyStreak, AgentMessage, BannedNickname, GameSession,
+)
 from schemas import (
     StudentAttemptRequest, FeedbackResponse, StudentProgressResponse,
     StudentProfileResponse,
@@ -21,6 +29,8 @@ from schemas import (
     CrearIntegrationTokenRequest, IntegrationTokenCreatedResponse,
     IntegrationTokenResponse, ActualizarIntegrationTokenRequest,
     LlmConfigResponse, LlmConfigUpdateRequest,
+    CrearJuegoResponse, JuegoEstadoResponse,
+    BannedNicknameRequest, BannedNicknameResponse,
 )
 from analytics import StudentAnalytics
 from ai_engine import get_ai_engine
@@ -809,6 +819,544 @@ def actualizar_config_llm(request: LlmConfigUpdateRequest, db: Session = Depends
 
     db.commit()
     return obtener_config_llm(db)
+
+
+# ============ JUEGO EN VIVO (tipo Kahoot propio, con WebSockets) ============
+# Banco de preguntas fijo para esta ola: copia idéntica en estructura de
+# frontend/src/data/preguntasQuiz.js (materia/tema/pregunta/opciones/correcta).
+# No es editable por el docente en esta ola.
+
+PREGUNTAS_JUEGO = [
+    {
+        "materia": "Matemáticas",
+        "tema": "Ecuaciones lineales",
+        "pregunta": "¿Cuál es el valor de x en 2x + 4 = 10?",
+        "opciones": ["x = 2", "x = 3", "x = 4", "x = 6"],
+        "correcta": 1,
+    },
+    {
+        "materia": "Ciencias Naturales",
+        "tema": "Sistema digestivo",
+        "pregunta": "¿Qué órgano produce la bilis para digerir las grasas?",
+        "opciones": ["Hígado", "Riñón", "Páncreas", "Bazo"],
+        "correcta": 0,
+    },
+    {
+        "materia": "Lengua y Literatura",
+        "tema": "Comprensión lectora",
+        "pregunta": "¿Cómo se llama la idea principal que resume el contenido de un texto?",
+        "opciones": ["Tesis", "Rima", "Metáfora", "Prólogo"],
+        "correcta": 0,
+    },
+    {
+        "materia": "Programación",
+        "tema": "Estructuras de control",
+        "pregunta": "¿Qué palabra clave de JavaScript repite un bloque mientras se cumple una condición?",
+        "opciones": ["if", "while", "switch", "catch"],
+        "correcta": 1,
+    },
+    {
+        "materia": "Base de Datos",
+        "tema": "SQL JOIN",
+        "pregunta": "¿Qué cláusula SQL combina filas de dos tablas según una condición en común?",
+        "opciones": ["WHERE", "JOIN", "GROUP BY", "ORDER BY"],
+        "correcta": 1,
+    },
+    {
+        "materia": "Matemáticas",
+        "tema": "Razonamiento lógico",
+        "pregunta": "Si todos los perros ladran y Rex es un perro, ¿qué se puede concluir?",
+        "opciones": ["Rex ladra", "Rex maúlla", "Rex vuela", "No se puede saber"],
+        "correcta": 0,
+    },
+]
+
+
+class JugadorConectado:
+    """Estado efímero de un jugador dentro de una sala (no se persiste)."""
+
+    def __init__(self, websocket: WebSocket, apodo: str, student_id: Optional[str]):
+        self.websocket = websocket
+        self.apodo = apodo
+        self.student_id = student_id  # solo si se identificó y pasó la verificación de device key
+        self.puntaje_acumulado = 0
+        self.aciertos = 0
+        self.respondidas = 0
+        self.respondio_actual = False
+        # Cola de salida propia: cualquier otra tarea que quiera mandarle algo
+        # a ESTE jugador encola acá en vez de escribir directo en su WebSocket.
+        self.cola: "asyncio.Queue[object]" = asyncio.Queue()
+        # Event loop dueño de esta conexión. En producción (un solo worker
+        # uvicorn) todas las conexiones comparten el mismo loop, pero
+        # `TestClient.websocket_connect()` corre cada conexión en su PROPIO
+        # hilo con su PROPIO event loop: sin esto, `cola.put_nowait(...)`
+        # llamado desde la tarea de otra conexión no despierta a quien está
+        # esperando `cola.get()` en el loop original (son loops distintos).
+        self.loop = asyncio.get_event_loop()
+
+
+class SalaEnVivo:
+    """Estado efímero de una sala completa: jugadores conectados y socket del host."""
+
+    def __init__(self):
+        self.host_ws: Optional[WebSocket] = None
+        self.host_cola: Optional["asyncio.Queue[object]"] = None
+        self.host_loop: Optional[asyncio.AbstractEventLoop] = None
+        self.jugadores: list[JugadorConectado] = []
+        # Espejo en memoria de `GameSession.estado`/`pregunta_actual_index`.
+        # Cada conexión de jugador abre su PROPIA sesión de BD corta al
+        # unirse (ver `_abrir_sesion_db`); un `GameSession` leído por esa
+        # sesión queda desactualizado en cuanto el host avanza la partida en
+        # OTRA sesión. `sala` es el único estado que todas las conexiones de
+        # esta partida comparten en vivo, así que es la fuente de verdad
+        # para decidir si una respuesta de un jugador es válida ahora mismo.
+        self.estado = "lobby"
+        self.pregunta_actual_index = 0
+        # True si ya se mandó el ranking de cierre de la pregunta actual (todos
+        # respondieron) — evita que `_manejar_siguiente_pregunta` lo mande DE
+        # NUEVO cuando el host fuerza el avance después de que ya se cerró sola.
+        self.ranking_cerrado_actual = False
+
+
+# ponytail: estado en memoria de un solo proceso, no sirve para múltiples
+# workers/instancias — migrar a Redis/pubsub si se despliega con más de un proceso.
+_juegos_en_memoria: dict[str, SalaEnVivo] = {}
+
+# Sentinela encolado para pedirle a la conexión de un jugador que se cierre
+# sola (ver `_bucle_conexion`): nunca se cierra el WebSocket de OTRA conexión
+# desde una tarea distinta a la suya, porque cada conexión puede correr en su
+# propio event loop (ver `JugadorConectado.loop`/`SalaEnVivo.host_loop`).
+_CERRAR_CONEXION = object()
+
+
+def _abrir_sesion_db() -> Session:
+    """Sesión de BD nueva y corta, para una operación puntual dentro de un
+    WebSocket. `Depends(get_db)` no sirve para esto: ahí correría una sola vez
+    por conexión y quedaría abierta mientras se espera el próximo mensaje
+    (potencialmente minutos), lo que bloquea a otras sesiones que comparten la
+    misma conexión de base en los tests (StaticPool). Respeta
+    `dependency_overrides` igual que `Depends(get_db)`, para seguir siendo
+    testeable con la misma BD en memoria que usa el resto de la suite."""
+    proveedor = app.dependency_overrides.get(get_db, get_db)
+    return next(proveedor())
+
+
+def _generar_pin_unico(db: Session) -> str:
+    """PIN de 6 dígitos que no colisione con una sala activa (lobby/jugando).
+    Un PIN de una sala ya `terminada` se puede reutilizar."""
+    for _ in range(100):
+        candidato = f"{random.randint(0, 999999):06d}"
+        colisiona = db.query(GameSession).filter(
+            GameSession.id == candidato, GameSession.estado.in_(["lobby", "jugando"])
+        ).first()
+        if not colisiona:
+            return candidato
+    raise HTTPException(status_code=500, detail="No se pudo generar un PIN único")
+
+
+def _validar_apodo(db: Session, apodo: str) -> Optional[str]:
+    """Devuelve un mensaje de error si el apodo es inválido, o None si es válido."""
+    if not apodo:
+        return "El apodo no puede estar vacío"
+    if len(apodo) > 20:
+        return "El apodo es demasiado largo (máximo 20 caracteres)"
+    apodo_lower = apodo.lower()
+    for fila in db.query(BannedNickname).all():
+        if fila.palabra in apodo_lower:
+            return "El apodo contiene una palabra no permitida"
+    return None
+
+
+async def _bucle_conexion(websocket: WebSocket, cola: "asyncio.Queue[object]", manejar_mensaje) -> None:
+    """Único loop por conexión que atiende DOS fuentes a la vez: mensajes
+    entrantes del cliente y mensajes salientes que otras tareas encolaron
+    (los broadcasts de la sala, vía `cola`). Es la única tarea que hace
+    receive/send/close sobre ESTE WebSocket — nunca otra tarea lo toca
+    directamente.
+
+    `manejar_mensaje(data)` procesa un mensaje entrante y devuelve False si
+    la conexión debe cerrarse después de procesarlo (ej. host manda "terminar").
+    """
+    receive_task = asyncio.ensure_future(websocket.receive_json())
+    get_task = asyncio.ensure_future(cola.get())
+    try:
+        while True:
+            done, _pendientes = await asyncio.wait(
+                {receive_task, get_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if get_task in done:
+                payload = get_task.result()
+                if payload is _CERRAR_CONEXION:
+                    return
+                try:
+                    await websocket.send_json(payload)
+                except Exception:
+                    return
+                get_task = asyncio.ensure_future(cola.get())
+            if receive_task in done:
+                try:
+                    data = receive_task.result()
+                except WebSocketDisconnect:
+                    return
+                seguir = await manejar_mensaje(data)
+                if seguir is False:
+                    return
+                receive_task = asyncio.ensure_future(websocket.receive_json())
+    finally:
+        receive_task.cancel()
+        get_task.cancel()
+        try:
+            await websocket.close(code=1000)
+        except Exception:
+            pass
+
+
+def _broadcast_jugadores(sala: SalaEnVivo, payload: dict) -> None:
+    """Encola `payload` para cada jugador conectado, en el event loop DUEÑO
+    de cada conexión (`call_soon_threadsafe`): `asyncio.Queue.put_nowait`
+    llamado directo desde el loop de OTRA conexión no despierta de forma
+    confiable a quien espera `cola.get()` en un loop distinto (ver
+    `JugadorConectado.loop`)."""
+    for jugador in list(sala.jugadores):
+        jugador.loop.call_soon_threadsafe(jugador.cola.put_nowait, payload)
+
+
+def _notificar_host(sala: SalaEnVivo, payload: dict) -> None:
+    """Encola `payload` para el host, desde la tarea de un jugador (o
+    cualquier otra que no sea la propia tarea del host). Misma razón que en
+    `_broadcast_jugadores` para usar `call_soon_threadsafe`."""
+    if sala.host_cola is not None and sala.host_loop is not None:
+        sala.host_loop.call_soon_threadsafe(sala.host_cola.put_nowait, payload)
+
+
+async def _enviar_host_directo(host_ws: Optional[WebSocket], payload: dict) -> None:
+    """Envío directo al WebSocket del host — solo seguro cuando quien llama
+    es la PROPIA tarea del host (ej. reaccionando a su propio comando)."""
+    if host_ws is None:
+        return
+    try:
+        await host_ws.send_json(payload)
+    except Exception:
+        pass
+
+
+async def _broadcast_todos_desde_host(sala: SalaEnVivo, host_ws: WebSocket, payload: dict) -> None:
+    """Para usar SOLO desde la propia tarea del host (reaccionando a un
+    comando suyo): a los jugadores se les encola, a sí mismo se manda directo."""
+    _broadcast_jugadores(sala, payload)
+    await _enviar_host_directo(host_ws, payload)
+
+
+def _ranking_payload(sala: SalaEnVivo, terminada: bool = False) -> dict:
+    ordenados = sorted(sala.jugadores, key=lambda j: j.puntaje_acumulado, reverse=True)
+    return {
+        "tipo": "ranking",
+        "jugadores": [{"apodo": j.apodo, "puntaje": j.puntaje_acumulado} for j in ordenados],
+        # Campo propio (no pedido explícitamente en el brief) para que el frontend
+        # distinga el ranking de fin de partida del ranking de fin de pregunta.
+        "terminada": terminada,
+    }
+
+
+def _pregunta_payload(index: int) -> dict:
+    p = PREGUNTAS_JUEGO[index]
+    return {
+        "tipo": "pregunta",
+        "index": index,
+        "total": len(PREGUNTAS_JUEGO),
+        "pregunta": p["pregunta"],
+        "opciones": p["opciones"],
+        # SIN "correcta": nunca se le manda al jugador antes de que conteste.
+    }
+
+
+async def _terminar_partida(db: Session, pin: str, sesion: GameSession, sala: SalaEnVivo, host_ws: WebSocket) -> None:
+    """Persiste el resultado real de cada jugador identificado conectado (vía
+    `_procesar_intento`, reutilizado tal cual), marca la sala como terminada
+    y avisa a todos. Llamar SOLO desde la propia tarea del host."""
+    for jugador in list(sala.jugadores):
+        if jugador.student_id and jugador.respondidas > 0:
+            # Criterio de diseño: el denominador es la cantidad de preguntas que ESTE
+            # jugador efectivamente respondió en esta partida (no el banco completo),
+            # para no penalizar a quien se unió tarde o a quien el host cortó antes.
+            puntaje = (jugador.aciertos / jugador.respondidas) * 100
+            intento = StudentAttemptRequest(
+                student_id=jugador.student_id,
+                puntaje=puntaje,
+                tema="Juego en vivo",
+            )
+            _procesar_intento(intento, db)
+
+    sesion.estado = "terminado"
+    sala.estado = "terminado"
+    db.commit()
+
+    payload = _ranking_payload(sala, terminada=True)
+    _broadcast_jugadores(sala, payload)
+    for jugador in list(sala.jugadores):
+        # Pide a cada conexión de jugador que se cierre sola, DESPUÉS de haber
+        # despachado el ranking final (la cola respeta el orden de llegada).
+        jugador.loop.call_soon_threadsafe(jugador.cola.put_nowait, _CERRAR_CONEXION)
+    await _enviar_host_directo(host_ws, payload)
+
+    _juegos_en_memoria.pop(pin, None)
+
+
+async def _manejar_siguiente_pregunta(
+    db: Session, pin: str, sesion: GameSession, sala: SalaEnVivo, host_ws: WebSocket
+) -> bool:
+    """Devuelve True si la partida terminó (no quedan más preguntas)."""
+    if sesion.estado == "jugando" and not sala.ranking_cerrado_actual:
+        # Cierra la pregunta actual — solo si todavía no se cerró sola (todos
+        # respondieron ya mandó este mismo ranking desde `_manejar_respuesta`).
+        await _broadcast_todos_desde_host(sala, host_ws, _ranking_payload(sala))
+
+    if sesion.estado == "lobby":
+        sesion.estado = "jugando"
+        sala.estado = "jugando"
+        siguiente_index = 0
+    else:
+        siguiente_index = sesion.pregunta_actual_index + 1
+
+    if siguiente_index >= len(PREGUNTAS_JUEGO):
+        await _terminar_partida(db, pin, sesion, sala, host_ws)
+        return True
+
+    sesion.pregunta_actual_index = siguiente_index
+    sala.pregunta_actual_index = siguiente_index
+    db.commit()
+
+    for jugador in sala.jugadores:
+        jugador.respondio_actual = False
+    sala.ranking_cerrado_actual = False
+
+    _broadcast_jugadores(sala, _pregunta_payload(siguiente_index))
+    return False
+
+
+async def _manejar_respuesta(sala: SalaEnVivo, jugador: JugadorConectado, opcion_index) -> None:
+    """Llamar desde la propia tarea de `jugador` (su `manejar_mensaje`).
+
+    Usa `sala.estado`/`sala.pregunta_actual_index` (no un `GameSession` leído
+    por la sesión de BD propia de esta conexión al unirse): ese objeto queda
+    desactualizado en cuanto el host avanza la partida, porque cada conexión
+    de jugador usa su propia sesión corta e independiente de la del host."""
+    if sala.estado != "jugando" or jugador.respondio_actual:
+        return
+
+    pregunta = PREGUNTAS_JUEGO[sala.pregunta_actual_index]
+    jugador.respondidas += 1
+    if opcion_index == pregunta["correcta"]:
+        jugador.aciertos += 1
+        jugador.puntaje_acumulado += 100  # 100 puntos fijos por correcta, sin bonus por velocidad
+    jugador.respondio_actual = True
+
+    _notificar_host(sala, {"tipo": "jugador_respondio", "apodo": jugador.apodo})
+
+    if sala.jugadores and all(j.respondio_actual for j in sala.jugadores):
+        sala.ranking_cerrado_actual = True
+        payload = _ranking_payload(sala)
+        _broadcast_jugadores(sala, payload)
+        _notificar_host(sala, payload)
+
+
+@app.post("/juegos", response_model=CrearJuegoResponse)
+def crear_juego(user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)):
+    """Docente/admin crea una sala nueva. Las preguntas no se eligen: siempre
+    se juega el banco fijo completo, en orden."""
+    pin = _generar_pin_unico(db)
+    sesion = GameSession(id=pin, creado_por=user.username, estado="lobby", pregunta_actual_index=0)
+    db.add(sesion)
+    db.commit()
+    return CrearJuegoResponse(pin=pin, link=f"/juego/{pin}")
+
+
+@app.get("/juegos/{pin}", response_model=JuegoEstadoResponse)
+def estado_juego(pin: str, db: Session = Depends(get_db)):
+    """Pública (sin auth): la usa la pantalla de 'unirse' antes de loguearse al WS.
+    PIN inexistente no es un 404: es una consulta de disponibilidad normal."""
+    sesion = db.query(GameSession).filter(GameSession.id == pin).first()
+    if not sesion:
+        return JuegoEstadoResponse(existe=False, estado=None, jugadores_conectados=0)
+    sala = _juegos_en_memoria.get(pin)
+    conectados = len(sala.jugadores) if sala else 0
+    return JuegoEstadoResponse(existe=True, estado=sesion.estado, jugadores_conectados=conectados)
+
+
+@app.websocket("/ws/juegos/{pin}/host")
+async def ws_juego_host(websocket: WebSocket, pin: str, token: Optional[str] = Query(None)):
+    """Auth del docente/admin vía token de sesión normal por query string (el patrón
+    estándar para WS, ya que el navegador no manda headers custom fácilmente acá).
+
+    No usa `Depends(get_db)`: una sesión de BD inyectada así quedaría abierta
+    durante TODA la conexión (mientras se espera el próximo mensaje del host,
+    que puede tardar minutos), bloqueando a otras sesiones/conexiones que
+    necesiten la misma BD mientras tanto. Se abre una sesión nueva y corta
+    solo para cada operación puntual, igual que hace `startup_event`.
+    """
+    db = _abrir_sesion_db()
+    try:
+        user = auth.validate_session(db, token) if token else None
+        if not user or user.role not in ("docente", "admin"):
+            await websocket.close(code=1008)
+            return
+
+        sesion = db.query(GameSession).filter(GameSession.id == pin).first()
+        if not sesion or sesion.creado_por != user.username:
+            # Sala inexistente, o de otro docente: no debería poder controlarla.
+            await websocket.close(code=1008)
+            return
+    finally:
+        db.close()
+
+    await websocket.accept()
+    sala = _juegos_en_memoria.setdefault(pin, SalaEnVivo())
+    sala.host_ws = websocket
+    sala.host_cola = asyncio.Queue()
+    sala.host_loop = asyncio.get_event_loop()
+
+    async def manejar_mensaje_host(data: object) -> bool:
+        tipo = data.get("tipo") if isinstance(data, dict) else None
+        if tipo not in ("siguiente_pregunta", "terminar"):
+            return True
+        db = _abrir_sesion_db()
+        try:
+            sesion_actual = db.query(GameSession).filter(GameSession.id == pin).first()
+            if tipo == "siguiente_pregunta":
+                terminado = await _manejar_siguiente_pregunta(db, pin, sesion_actual, sala, websocket)
+            else:
+                await _terminar_partida(db, pin, sesion_actual, sala, websocket)
+                terminado = True
+        finally:
+            db.close()
+        return not terminado
+
+    try:
+        await _bucle_conexion(websocket, sala.host_cola, manejar_mensaje_host)
+    finally:
+        if sala.host_ws is websocket:
+            sala.host_ws = None
+            sala.host_cola = None
+            sala.host_loop = None
+
+
+@app.websocket("/ws/juegos/{pin}/jugador")
+async def ws_juego_jugador(websocket: WebSocket, pin: str):
+    """Misma razón que en el host para no usar `Depends(get_db)`: la BD solo
+    hace falta un instante al unirse, no durante toda la espera de preguntas."""
+    db = _abrir_sesion_db()
+    try:
+        sesion = db.query(GameSession).filter(GameSession.id == pin).first()
+        if not sesion or sesion.estado == "terminado":
+            await websocket.close(code=1008)
+            return
+
+        await websocket.accept()
+
+        try:
+            primer_mensaje = await websocket.receive_json()
+        except WebSocketDisconnect:
+            return
+
+        if not isinstance(primer_mensaje, dict):
+            primer_mensaje = {}
+
+        apodo = str(primer_mensaje.get("apodo") or "").strip()
+        student_id = primer_mensaje.get("student_id") or None
+        device_key = primer_mensaje.get("device_key") or None
+
+        error_apodo = _validar_apodo(db, apodo)
+        if error_apodo:
+            await websocket.send_json({"tipo": "error", "mensaje": error_apodo})
+            await websocket.close(code=1008)
+            return
+
+        student_id_valido = None
+        if student_id:
+            estudiante = db.query(StudentProfile).filter(StudentProfile.student_id == student_id).first()
+            if not estudiante:
+                estudiante = StudentProfile(student_id=student_id)
+                db.add(estudiante)
+                db.flush()
+            autorizado, _ = auth.verificar_o_reclamar_device_key(estudiante, device_key)
+            db.commit()
+            if not autorizado:
+                # Mismo mensaje que ya usa el resto del proyecto en los 403 de device key:
+                # un identificado inválido NUNCA entra como invitado silenciosamente.
+                await websocket.send_json({
+                    "tipo": "error",
+                    "mensaje": "Este ID de estudiante ya está en uso desde otro dispositivo.",
+                })
+                await websocket.close(code=1008)
+                return
+            student_id_valido = student_id
+    finally:
+        db.close()
+
+    sala = _juegos_en_memoria.setdefault(pin, SalaEnVivo())
+    jugador = JugadorConectado(websocket, apodo, student_id_valido)
+    sala.jugadores.append(jugador)
+    _notificar_host(sala, {"tipo": "jugador_unido", "apodo": apodo})
+
+    async def manejar_mensaje_jugador(data: object) -> bool:
+        if isinstance(data, dict) and data.get("tipo") == "responder":
+            await _manejar_respuesta(sala, jugador, data.get("opcion_index"))
+        return True
+
+    try:
+        await _bucle_conexion(websocket, jugador.cola, manejar_mensaje_jugador)
+    finally:
+        if jugador in sala.jugadores:
+            sala.jugadores.remove(jugador)
+
+
+# ============ ADMIN: PALABRAS PROHIBIDAS EN APODOS (JUEGO EN VIVO) ============
+
+@app.get(
+    "/admin/palabras-prohibidas",
+    response_model=list[BannedNicknameResponse],
+    dependencies=[Depends(require_admin)],
+)
+def listar_palabras_prohibidas(db: Session = Depends(get_db)):
+    """Admin lista todas las palabras prohibidas en apodos."""
+    return db.query(BannedNickname).all()
+
+
+@app.post(
+    "/admin/palabras-prohibidas",
+    response_model=BannedNicknameResponse,
+)
+def crear_palabra_prohibida(
+    request: BannedNicknameRequest,
+    admin: AccountUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Admin agrega una palabra prohibida. Se normaliza a minúscula; duplicados dan 409."""
+    palabra = request.palabra.strip().lower()
+    if not palabra:
+        raise HTTPException(status_code=400, detail="palabra no puede estar vacía")
+    if db.query(BannedNickname).filter(BannedNickname.palabra == palabra).first():
+        raise HTTPException(status_code=409, detail="La palabra ya está prohibida")
+
+    fila = BannedNickname(palabra=palabra, creado_por=admin.username)
+    db.add(fila)
+    db.commit()
+    db.refresh(fila)
+    return fila
+
+
+@app.delete(
+    "/admin/palabras-prohibidas/{palabra_id}",
+    dependencies=[Depends(require_admin)],
+)
+def borrar_palabra_prohibida(palabra_id: int, db: Session = Depends(get_db)):
+    """Admin borra una palabra prohibida."""
+    fila = db.query(BannedNickname).filter(BannedNickname.id == palabra_id).first()
+    if not fila:
+        raise HTTPException(status_code=404, detail="Palabra no encontrada")
+    db.delete(fila)
+    db.commit()
+    return {"detail": "palabra eliminada"}
 
 
 # ============ RUTA COMPATIBILIDAD (ANTIGUO ENDPOINT) ============

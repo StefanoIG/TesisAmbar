@@ -3,6 +3,8 @@ import { Gamepad2, Puzzle, Upload, Download, CheckCircle2, XCircle, Lightbulb } 
 import { API_BASE, fetchConSesion } from '../api.js'
 import SubNav from './SubNav.jsx'
 import InfoTooltip from './InfoTooltip.jsx'
+import QuizPlayer from './QuizPlayer.jsx'
+import { PREGUNTAS_QUIZ } from '../data/preguntasQuiz.js'
 
 const SECCIONES = [
   { id: 'kahoot', label: 'Kahoot', icon: Gamepad2 },
@@ -129,22 +131,8 @@ function KahootCard({ studentId, nombre, token }) {
   const [estado, setEstado] = useState('idle')
   const [resultado, setResultado] = useState(null)
 
-  async function probarKahoot() {
-    const id = studentId.trim() || 'A01'
-    const cuerpoEnviado = {
-      student_id: id,
-      nombre: nombre.trim() || null,
-      score: parseFloat(score || '80'),
-      materia: 'Matemáticas',
-      tema: 'Matemáticas',
-      correct_answers: parseInt(correctas || '0', 10),
-      incorrect_answers: parseInt(incorrectas || '0', 10),
-      time_spent: parseFloat(tiempo || '95'),
-      errors: parseErrorsFromText(errores),
-    }
-
+  async function enviarWebhook(cuerpoEnviado) {
     setEstado('cargando')
-
     try {
       const response = await fetch(`${API_BASE}/integraciones/kahoot/webhook`, {
         method: 'POST',
@@ -161,35 +149,76 @@ function KahootCard({ studentId, nombre, token }) {
     }
   }
 
+  function onTerminarQuiz(resultadoQuiz) {
+    const id = studentId.trim() || 'A01'
+    enviarWebhook({
+      student_id: id,
+      nombre: nombre.trim() || null,
+      score: resultadoQuiz.score,
+      materia: resultadoQuiz.ultimaMateria || 'Matemáticas',
+      tema: resultadoQuiz.ultimoTema || 'Simulación de quiz',
+      correct_answers: resultadoQuiz.correct_answers,
+      incorrect_answers: resultadoQuiz.incorrect_answers,
+      time_spent: resultadoQuiz.time_spent,
+      errors: resultadoQuiz.errors,
+    })
+  }
+
+  function probarManual() {
+    const id = studentId.trim() || 'A01'
+    enviarWebhook({
+      student_id: id,
+      nombre: nombre.trim() || null,
+      score: parseFloat(score || '80'),
+      materia: 'Matemáticas',
+      tema: 'Matemáticas',
+      correct_answers: parseInt(correctas || '0', 10),
+      incorrect_answers: parseInt(incorrectas || '0', 10),
+      time_spent: parseFloat(tiempo || '95'),
+      errors: parseErrorsFromText(errores),
+    })
+  }
+
   return (
     <div className="bg-white border border-stone-200 rounded-xl p-3.5 flex flex-col gap-2.5">
       <h5 className="flex items-center gap-2 font-semibold text-stone-800">
         <Gamepad2 size={17} className="text-brand-600" />
         Kahoot
       </h5>
-      <div className="grid grid-cols-2 gap-2">
-        <Campo label="Puntaje (0-100)">
-          <input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
-        </Campo>
-        <Campo label="Tiempo (segundos)">
-          <input type="number" min="0" value={tiempo} onChange={(e) => setTiempo(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
-        </Campo>
-        <Campo label="Respuestas correctas">
-          <input type="number" min="0" value={correctas} onChange={(e) => setCorrectas(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
-        </Campo>
-        <Campo label="Respuestas incorrectas">
-          <input type="number" min="0" value={incorrectas} onChange={(e) => setIncorrectas(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
-        </Campo>
-        <div className="col-span-2">
-          <Campo label="Errores detectados (separados por coma)">
-            <textarea value={errores} onChange={(e) => setErrores(e.target.value)} className="w-full border border-stone-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
-          </Campo>
-        </div>
-      </div>
-      <button onClick={probarKahoot} className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold transition-colors">
-        Probar conexión con Kahoot
-      </button>
+
+      <QuizPlayer preguntas={PREGUNTAS_QUIZ} onTerminar={onTerminarQuiz} />
+
       <ResultadoIntegracion estado={estado} resultado={resultado} />
+
+      <details className="border-t border-stone-200 pt-2.5">
+        <summary className="text-xs font-medium text-stone-500 cursor-pointer select-none">
+          Modo avanzado: forzar valores manualmente
+        </summary>
+        <div className="flex flex-col gap-2.5 mt-2.5">
+          <div className="grid grid-cols-2 gap-2">
+            <Campo label="Puntaje (0-100)">
+              <input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+            </Campo>
+            <Campo label="Tiempo (segundos)">
+              <input type="number" min="0" value={tiempo} onChange={(e) => setTiempo(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+            </Campo>
+            <Campo label="Respuestas correctas">
+              <input type="number" min="0" value={correctas} onChange={(e) => setCorrectas(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+            </Campo>
+            <Campo label="Respuestas incorrectas">
+              <input type="number" min="0" value={incorrectas} onChange={(e) => setIncorrectas(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+            </Campo>
+            <div className="col-span-2">
+              <Campo label="Errores detectados (separados por coma)">
+                <textarea value={errores} onChange={(e) => setErrores(e.target.value)} className="w-full border border-stone-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
+              </Campo>
+            </div>
+          </div>
+          <button onClick={probarManual} className="bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-lg py-2.5 text-sm font-semibold transition-colors">
+            Probar conexión con Kahoot
+          </button>
+        </div>
+      </details>
     </div>
   )
 }
@@ -203,27 +232,8 @@ function QuizizzCard({ studentId, nombre, token }) {
   const [estado, setEstado] = useState('idle')
   const [resultado, setResultado] = useState(null)
 
-  async function probarQuizizz() {
-    const id = studentId.trim() || 'A01'
-    const materia = 'Ciencias Naturales'
-    const temaFinal = tema.trim() ? `${materia} - ${tema.trim()}` : materia
-    const cuerpoEnviado = {
-      student_id: id,
-      nombre: nombre.trim() || null,
-      score: parseFloat(score || '74'),
-      materia,
-      tema: temaFinal,
-      quiz_id: quizId.trim() || 'quiz_456',
-      time_spent: parseFloat(tiempo || '130'),
-      errors: parseErrorsFromText(errores),
-      answers: [
-        { question: 'Pregunta 1', correct: true },
-        { question: 'Pregunta 2', correct: false },
-      ],
-    }
-
+  async function enviarWebhook(cuerpoEnviado) {
     setEstado('cargando')
-
     try {
       const response = await fetch(`${API_BASE}/integraciones/quizizz/webhook`, {
         method: 'POST',
@@ -240,35 +250,83 @@ function QuizizzCard({ studentId, nombre, token }) {
     }
   }
 
+  function onTerminarQuiz(resultadoQuiz) {
+    const id = studentId.trim() || 'A01'
+    enviarWebhook({
+      student_id: id,
+      nombre: nombre.trim() || null,
+      score: resultadoQuiz.score,
+      materia: resultadoQuiz.ultimaMateria || 'Ciencias Naturales',
+      tema: resultadoQuiz.ultimoTema || 'Simulación de quiz',
+      quiz_id: 'quiz_player_demo',
+      time_spent: resultadoQuiz.time_spent,
+      errors: resultadoQuiz.errors,
+      answers: [],
+      correct_answers: resultadoQuiz.correct_answers,
+      incorrect_answers: resultadoQuiz.incorrect_answers,
+    })
+  }
+
+  function probarManual() {
+    const id = studentId.trim() || 'A01'
+    const materia = 'Ciencias Naturales'
+    const temaFinal = tema.trim() ? `${materia} - ${tema.trim()}` : materia
+    enviarWebhook({
+      student_id: id,
+      nombre: nombre.trim() || null,
+      score: parseFloat(score || '74'),
+      materia,
+      tema: temaFinal,
+      quiz_id: quizId.trim() || 'quiz_456',
+      time_spent: parseFloat(tiempo || '130'),
+      errors: parseErrorsFromText(errores),
+      answers: [
+        { question: 'Pregunta 1', correct: true },
+        { question: 'Pregunta 2', correct: false },
+      ],
+    })
+  }
+
   return (
     <div className="bg-white border border-stone-200 rounded-xl p-3.5 flex flex-col gap-2.5">
       <h5 className="flex items-center gap-2 font-semibold text-stone-800">
         <Puzzle size={17} className="text-brand-600" />
         Quizizz
       </h5>
-      <div className="grid grid-cols-2 gap-2">
-        <Campo label="Quiz ID">
-          <input type="text" value={quizId} onChange={(e) => setQuizId(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
-        </Campo>
-        <Campo label="Puntaje (0-100)">
-          <input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
-        </Campo>
-        <Campo label="Tiempo (segundos)">
-          <input type="number" min="0" value={tiempo} onChange={(e) => setTiempo(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
-        </Campo>
-        <Campo label="Tema">
-          <input type="text" value={tema} onChange={(e) => setTema(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
-        </Campo>
-        <div className="col-span-2">
-          <Campo label="Errores detectados (separados por coma)">
-            <textarea value={errores} onChange={(e) => setErrores(e.target.value)} className="w-full border border-stone-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
-          </Campo>
-        </div>
-      </div>
-      <button onClick={probarQuizizz} className="bg-brand-700 hover:bg-brand-800 text-white rounded-lg py-2.5 text-sm font-semibold transition-colors">
-        Probar conexión con Quizizz
-      </button>
+
+      <QuizPlayer preguntas={PREGUNTAS_QUIZ} onTerminar={onTerminarQuiz} />
+
       <ResultadoIntegracion estado={estado} resultado={resultado} />
+
+      <details className="border-t border-stone-200 pt-2.5">
+        <summary className="text-xs font-medium text-stone-500 cursor-pointer select-none">
+          Modo avanzado: forzar valores manualmente
+        </summary>
+        <div className="flex flex-col gap-2.5 mt-2.5">
+          <div className="grid grid-cols-2 gap-2">
+            <Campo label="Quiz ID">
+              <input type="text" value={quizId} onChange={(e) => setQuizId(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+            </Campo>
+            <Campo label="Puntaje (0-100)">
+              <input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+            </Campo>
+            <Campo label="Tiempo (segundos)">
+              <input type="number" min="0" value={tiempo} onChange={(e) => setTiempo(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+            </Campo>
+            <Campo label="Tema">
+              <input type="text" value={tema} onChange={(e) => setTema(e.target.value)} className="border border-stone-200 rounded-lg px-2.5 py-2 text-sm" />
+            </Campo>
+            <div className="col-span-2">
+              <Campo label="Errores detectados (separados por coma)">
+                <textarea value={errores} onChange={(e) => setErrores(e.target.value)} className="w-full border border-stone-200 rounded-lg px-2.5 py-2 text-sm min-h-14 resize-y" />
+              </Campo>
+            </div>
+          </div>
+          <button onClick={probarManual} className="bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-lg py-2.5 text-sm font-semibold transition-colors">
+            Probar conexión con Quizizz
+          </button>
+        </div>
+      </details>
     </div>
   )
 }
