@@ -2,6 +2,32 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  @apply bg-stone-100 min-h-screen;
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    @apply bg-paper text-ink font-sans min-h-screen antialiased;
+    font-feature-settings: 'cv11', 'ss01';
+  }
+
+  ::placeholder {
+    @apply text-ink-faint;
+  }
+
+  ::selection {
+    @apply bg-moss-100 text-moss-900;
+  }
+
+  input[type='checkbox'] {
+    accent-color: theme('colors.moss.500');
+  }
+}
+
+@layer utilities {
+  .tnum {
+    font-feature-settings: 'tnum';
+    font-variant-numeric: tabular-nums;
+  }
 }

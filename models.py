@@ -1,7 +1,10 @@
 """
 Modelos SQLAlchemy para la base de datos
 """
-from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, Text, Boolean, event, inspect, text
+from sqlalchemy import (
+    Column, Integer, String, Float, DateTime, ForeignKey, Text, Boolean, JSON, UniqueConstraint,
+    event, inspect, text,
+)
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
@@ -18,7 +21,6 @@ class StudentProfile(Base):
     racha_dias = Column(Integer, default=0)
     ultima_interaccion = Column(DateTime, default=datetime.utcnow)
     fecha_creacion = Column(DateTime, default=datetime.utcnow)
-    device_key_hash = Column(String, nullable=True)  # hash de la device key que "reclamó" este student_id
 
     # Relaciones
     intentos = relationship("AttemptHistory", back_populates="estudiante")
@@ -41,6 +43,7 @@ class AttemptHistory(Base):
     materia = Column(String, nullable=True)
     external_event_id = Column(String, nullable=True, unique=True, index=True)
     feedback_json = Column(Text, nullable=True)
+    origen = Column(String, nullable=True)  # None = manual/API; "juego_en_vivo" = carga automática de una partida
     fecha = Column(DateTime, default=datetime.utcnow, index=True)
     
     # Relación
@@ -100,16 +103,20 @@ class AgentMessage(Base):
 
 
 class AccountUser(Base):
-    """Cuenta de usuario humano (docente/admin) con login real."""
+    """Cuenta de usuario humano (estudiante/docente/admin) con login real."""
     __tablename__ = "account_users"
 
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String, unique=True, index=True)
     password_hash = Column(String)
     password_salt = Column(String)
-    role = Column(String)  # "docente" o "admin"
+    role = Column(String)  # "estudiante", "docente" o "admin"
     activo = Column(Boolean, default=True)
     creado_en = Column(DateTime, default=datetime.utcnow)
+    # Columnas agregadas después (ver migrate_account_users): nullable para BDs existentes.
+    cedula = Column(String, unique=True, index=True, nullable=True)  # única cuando no es NULL
+    correo = Column(String, nullable=True)
+    debe_cambiar_password = Column(Boolean, nullable=True, default=False)  # contraseña temporal de la carga masiva
 
     def __repr__(self):
         return f"<AccountUser {self.username} - {self.role}>"
@@ -172,19 +179,155 @@ class BannedNickname(Base):
 
 
 class GameSession(Base):
-    """Sala de juego en vivo tipo Kahoot. Jugadores/respuestas son estado efímero
-    en memoria (ver main.py); acá solo se persiste lo necesario para controlarla
-    entre reinicios/reconexiones del host: el PIN, quién la creó y su estado."""
+    """Sala de juego en vivo tipo Kahoot. Jugadores/respuestas en curso son estado efímero
+    en memoria (ver main.py); acá se persiste lo necesario para controlarla entre
+    reinicios/reconexiones del host y el snapshot de las preguntas con las que se jugó
+    (editar o borrar el cuestionario después no cambia partidas pasadas)."""
     __tablename__ = "game_sessions"
 
     id = Column(String, primary_key=True)  # el PIN, 6 dígitos
-    creado_por = Column(String, nullable=False)
+    creado_por = Column(String, nullable=False)  # username del docente/admin
     estado = Column(String, default="lobby")  # lobby | jugando | terminado
     pregunta_actual_index = Column(Integer, default=0)
     creado_en = Column(DateTime, default=datetime.utcnow)
+    # Columnas agregadas después (ver migrate_game_sessions): nullable para BDs existentes.
+    docente_id = Column(Integer, nullable=True)
+    cuestionario_id = Column(Integer, nullable=True)
+    titulo = Column(String, nullable=True)
+    materia = Column(String, nullable=True)
+    preguntas_json = Column(Text, nullable=True)  # snapshot: [{enunciado, opciones, correcta_index, tema}]
+    tiempo_por_pregunta = Column(Integer, nullable=True)
+    permitir_invitados = Column(Boolean, nullable=True, default=False)
+    iniciado_en = Column(DateTime, nullable=True)
+    terminado_en = Column(DateTime, nullable=True)
+    curso_id = Column(Integer, nullable=True, index=True)  # si está, solo entran estudiantes matriculados
 
     def __repr__(self):
         return f"<GameSession {self.id} - {self.estado}>"
+
+
+class Cuestionario(Base):
+    """Cuestionario creado por un docente (o el de ejemplo del sistema, `es_ejemplo`)."""
+    __tablename__ = "cuestionarios"
+
+    id = Column(Integer, primary_key=True, index=True)
+    titulo = Column(String, nullable=False)
+    descripcion = Column(Text, nullable=True)
+    materia = Column(String, nullable=True)
+    docente_id = Column(Integer, ForeignKey("account_users.id"), nullable=True, index=True)  # NULL = sistema
+    es_ejemplo = Column(Boolean, default=False)
+    creado_en = Column(DateTime, default=datetime.utcnow)
+    actualizado_en = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    preguntas = relationship(
+        "PreguntaCuestionario", back_populates="cuestionario",
+        order_by="PreguntaCuestionario.orden", cascade="all, delete-orphan",
+    )
+
+    def __repr__(self):
+        return f"<Cuestionario {self.id} - {self.titulo}>"
+
+
+class PreguntaCuestionario(Base):
+    __tablename__ = "preguntas_cuestionario"
+
+    id = Column(Integer, primary_key=True, index=True)
+    cuestionario_id = Column(Integer, ForeignKey("cuestionarios.id"), index=True, nullable=False)
+    orden = Column(Integer, default=0)
+    enunciado = Column(Text, nullable=False)
+    opciones = Column(JSON, nullable=False)  # lista de 2 a 4 strings
+    correcta_index = Column(Integer, nullable=False)
+    tema = Column(String, nullable=True)
+
+    cuestionario = relationship("Cuestionario", back_populates="preguntas")
+
+
+class ParticipacionJuego(Base):
+    """Un jugador (identificado o invitado) en una partida; se guarda al terminar."""
+    __tablename__ = "participaciones_juego"
+
+    id = Column(Integer, primary_key=True, index=True)
+    pin = Column(String, ForeignKey("game_sessions.id"), index=True, nullable=False)
+    student_id = Column(String, nullable=True, index=True)  # NULL para invitados
+    apodo = Column(String, nullable=False)
+    es_invitado = Column(Boolean, default=False)
+    puntaje = Column(Integer, default=0)
+    aciertos = Column(Integer, default=0)
+    total_preguntas = Column(Integer, default=0)
+    posicion = Column(Integer, nullable=True)
+    unido_en = Column(DateTime, default=datetime.utcnow)
+
+
+class RespuestaJuego(Base):
+    __tablename__ = "respuestas_juego"
+
+    id = Column(Integer, primary_key=True, index=True)
+    participacion_id = Column(Integer, ForeignKey("participaciones_juego.id"), index=True, nullable=False)
+    pregunta_index = Column(Integer, nullable=False)
+    opcion_index = Column(Integer, nullable=True)
+    correcta = Column(Boolean, default=False)
+    tiempo_respuesta_ms = Column(Integer, nullable=True)
+
+
+class Curso(Base):
+    """Curso/paralelo de un docente. Los estudiantes se matriculan con `codigo_inscripcion`."""
+    __tablename__ = "cursos"
+
+    id = Column(Integer, primary_key=True, index=True)
+    nombre = Column(String, nullable=False)
+    paralelo = Column(String, nullable=True)
+    periodo = Column(String, nullable=True)
+    codigo_inscripcion = Column(String(6), unique=True, index=True, nullable=False)
+    docente_id = Column(Integer, ForeignKey("account_users.id"), nullable=True, index=True)
+    activo = Column(Boolean, default=True)  # False = archivado (borrado lógico)
+    creado_en = Column(DateTime, default=datetime.utcnow)
+
+    def __repr__(self):
+        return f"<Curso {self.id} - {self.nombre}>"
+
+
+class Matricula(Base):
+    """Estudiante (por student_id, igual que el resto de tablas de progreso) inscrito en un curso."""
+    __tablename__ = "matriculas"
+    __table_args__ = (UniqueConstraint("curso_id", "student_id", name="uq_matricula_curso_student"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    curso_id = Column(Integer, ForeignKey("cursos.id"), index=True, nullable=False)
+    student_id = Column(String, index=True, nullable=False)
+    fecha = Column(DateTime, default=datetime.utcnow)
+
+
+def _agregar_columnas_faltantes(connection, tabla: str, columnas: dict) -> None:
+    """Migración idempotente (SQLite y PostgreSQL): ALTER TABLE ADD COLUMN solo si falta."""
+    inspector = inspect(connection)
+    if tabla not in inspector.get_table_names():
+        return
+    existentes = {c["name"] for c in inspector.get_columns(tabla)}
+    for nombre, tipo_sql in columnas.items():
+        if nombre not in existentes:
+            connection.execute(text(f"ALTER TABLE {tabla} ADD COLUMN {nombre} {tipo_sql}"))
+
+
+@event.listens_for(Base.metadata, "before_create")
+def migrate_game_sessions(metadata, connection, **kwargs):
+    """Agrega las columnas del juego por cuestionario a una `game_sessions` ya existente."""
+    _agregar_columnas_faltantes(connection, "game_sessions", {
+        "docente_id": "INTEGER", "cuestionario_id": "INTEGER", "titulo": "VARCHAR", "materia": "VARCHAR",
+        "preguntas_json": "TEXT", "tiempo_por_pregunta": "INTEGER", "permitir_invitados": "BOOLEAN",
+        "iniciado_en": "TIMESTAMP", "terminado_en": "TIMESTAMP", "curso_id": "INTEGER",
+    })
+
+
+@event.listens_for(Base.metadata, "before_create")
+def migrate_account_users(metadata, connection, **kwargs):
+    """Agrega cedula/correo/debe_cambiar_password a una `account_users` ya existente. SQLite no
+    permite ADD COLUMN ... UNIQUE, así que la unicidad de la cédula es un índice único aparte
+    (admite varios NULL tanto en SQLite como en PostgreSQL)."""
+    _agregar_columnas_faltantes(connection, "account_users", {
+        "cedula": "VARCHAR", "correo": "VARCHAR", "debe_cambiar_password": "BOOLEAN",
+    })
+    if "account_users" in inspect(connection).get_table_names():
+        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_account_users_cedula ON account_users (cedula)"))
 
 
 @event.listens_for(Base.metadata, "before_create")
@@ -194,7 +337,7 @@ def migrate_attempt_history(metadata, connection, **kwargs):
     if "attempt_history" not in inspector.get_table_names():
         return
     columns = {column["name"] for column in inspector.get_columns("attempt_history")}
-    for name, sql_type in (("materia", "VARCHAR"), ("external_event_id", "VARCHAR"), ("feedback_json", "TEXT")):
+    for name, sql_type in (("materia", "VARCHAR"), ("external_event_id", "VARCHAR"), ("feedback_json", "TEXT"), ("origen", "VARCHAR")):
         if name not in columns:
             connection.execute(text(f"ALTER TABLE attempt_history ADD COLUMN {name} {sql_type}"))
     if "materia" not in columns:
@@ -202,14 +345,3 @@ def migrate_attempt_history(metadata, connection, **kwargs):
     for index in AttemptHistory.__table__.indexes:
         if index.name == "ix_attempt_history_external_event_id":
             index.create(bind=connection, checkfirst=True)
-
-
-@event.listens_for(Base.metadata, "before_create")
-def migrate_student_profile(metadata, connection, **kwargs):
-    """Add device_key_hash when create_all opens a database created before this column existed."""
-    inspector = inspect(connection)
-    if "student_profiles" not in inspector.get_table_names():
-        return
-    columns = {column["name"] for column in inspector.get_columns("student_profiles")}
-    if "device_key_hash" not in columns:
-        connection.execute(text("ALTER TABLE student_profiles ADD COLUMN device_key_hash VARCHAR"))

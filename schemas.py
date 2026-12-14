@@ -1,7 +1,7 @@
 """
 Esquemas Pydantic para validación de datos
 """
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Optional, List
 from datetime import datetime
 
@@ -19,7 +19,6 @@ class StudentAttemptRequest(BaseModel):
     materia: Optional[str] = Field(None, min_length=1)
     external_event_id: Optional[str] = Field(None, min_length=1)
     fecha: Optional[datetime] = Field(None, description="Fecha del intento (carga manual de datos históricos). Si se omite, se usa la fecha actual.")
-    device_key: Optional[str] = Field(None, min_length=1, description="Secreto opaco guardado por el navegador para 'reclamar' el student_id")
 
     class Config:
         json_schema_extra = {
@@ -34,6 +33,15 @@ class StudentAttemptRequest(BaseModel):
         }
 
 
+class IntentoEstudianteRequest(BaseModel):
+    """Intento enviado por un estudiante con sesión: el student_id sale de la sesión, no del body."""
+    puntaje: float = Field(..., ge=0, le=100, example=75)
+    tiempo_respuesta: Optional[float] = Field(None, ge=0, example=3.5, description="Segundos")
+    errores: Optional[List[str]] = Field(None, example=["Ecuaciones lineales"])
+    tema: Optional[str] = Field(None, example="Matemática")
+    materia: Optional[str] = Field(None, min_length=1)
+
+
 class LoginRequest(BaseModel):
     """Request de login para docente/admin"""
     username: str = Field(..., min_length=1, example="admin")
@@ -41,16 +49,36 @@ class LoginRequest(BaseModel):
 
 
 class LoginResponse(BaseModel):
-    """Respuesta de login exitoso"""
+    """Respuesta de login/registro exitoso. `nombre` y `student_id` solo para estudiantes."""
     token: str
     role: str
     username: str
+    nombre: Optional[str] = None
+    student_id: Optional[str] = None
+    debe_cambiar_password: bool = False
+
+
+class RegistroEstudianteRequest(BaseModel):
+    """Registro público de un estudiante. Los campos se validan a mano para dar mensajes claros.
+    `codigo_curso` (opcional) matricula al estudiante en el curso; si no es válido no se crea la cuenta."""
+    nombre: str = ""
+    usuario: str = ""
+    password: str = ""
+    codigo_curso: Optional[str] = None
+
+
+class CambiarPasswordRequest(BaseModel):
+    password_actual: str = Field(..., min_length=1)
+    password_nueva: str = Field(..., min_length=1)
 
 
 class MeResponse(BaseModel):
     """Usuario actual a partir de la sesión"""
     username: str
     role: str
+    nombre: Optional[str] = None
+    student_id: Optional[str] = None
+    debe_cambiar_password: bool = False
 
 
 class CrearDocenteRequest(BaseModel):
@@ -77,38 +105,6 @@ class ActualizarDocenteRequest(BaseModel):
     activo: bool
 
 
-class CrearIntegrationTokenRequest(BaseModel):
-    """Request de admin para emitir un token de servicio para webhooks de integración"""
-    label: str = Field(..., min_length=1)
-    ttl_horas: int = Field(..., gt=0)
-
-
-class IntegrationTokenCreatedResponse(BaseModel):
-    """Token recién creado: el valor en texto plano solo se devuelve acá, una única vez"""
-    id: int
-    label: str
-    token: str
-    expira_en: datetime
-
-
-class IntegrationTokenResponse(BaseModel):
-    """Token de integración listado, sin el valor en texto plano"""
-    id: int
-    label: str
-    creado_en: datetime
-    expira_en: datetime
-    revocado: bool
-    expirado: bool
-
-    class Config:
-        from_attributes = True
-
-
-class ActualizarIntegrationTokenRequest(BaseModel):
-    """Request de admin para revocar un token de integración"""
-    revocado: bool
-
-
 class LlmConfigResponse(BaseModel):
     """Config actual del motor de IA. Las API keys van enmascaradas, nunca en texto plano."""
     ai_enabled: bool
@@ -132,10 +128,7 @@ class LlmConfigUpdateRequest(BaseModel):
 
 class ChatMessageRequest(BaseModel):
     """Request para conversar con el agente educativo"""
-    student_id: str = Field(..., example="A01")
     mensaje: str = Field(..., min_length=1, example="¿Qué debo repasar de Matemática?")
-    nombre: Optional[str] = Field(None, example="Juan Pérez")
-    device_key: Optional[str] = Field(None, min_length=1, description="Secreto opaco guardado por el navegador para 'reclamar' el student_id")
 
 
 class ChatMessageResponse(BaseModel):
@@ -145,33 +138,6 @@ class ChatMessageResponse(BaseModel):
     fuente: str
     historial_usado: int
     contexto: Optional[str] = None
-    device_key: Optional[str] = None
-
-
-class KahootWebhookRequest(BaseModel):
-    """Payload tipo webhook para Kahoot"""
-    student_id: str = Field(..., example="A01")
-    nombre: Optional[str] = Field(None, example="Juan Pérez")
-    score: float = Field(..., ge=0, le=100, example=75)
-    materia: Optional[str] = Field(None, example="Matemáticas")
-    tema: Optional[str] = Field(None, example="Ecuaciones")
-    correct_answers: Optional[int] = Field(None, example=8)
-    incorrect_answers: Optional[int] = Field(None, example=2)
-    time_spent: Optional[float] = Field(None, ge=0, example=120)
-    errors: Optional[List[str]] = Field(None, example=["operaciones", "signos"])
-
-
-class QuizizzWebhookRequest(BaseModel):
-    """Payload tipo webhook para Quizizz"""
-    student_id: str = Field(..., example="A01")
-    nombre: Optional[str] = Field(None, example="Juan Pérez")
-    score: float = Field(..., ge=0, le=100, example=72)
-    materia: Optional[str] = Field(None, example="Ciencias Naturales")
-    tema: Optional[str] = Field(None, example="Sistema digestivo")
-    quiz_id: Optional[str] = Field(None, example="quiz_456")
-    time_spent: Optional[float] = Field(None, ge=0, example=150)
-    errors: Optional[List[str]] = Field(None, example=["conceptos", "lectura"])
-    answers: Optional[List[dict]] = Field(None, example=[{"question": "¿Qué es SQL?", "correct": True}])
 
 
 # ============ OUTPUT SCHEMAS ============
@@ -185,7 +151,6 @@ class FeedbackResponse(BaseModel):
     puntos_obtenidos: int
     insignias_desbloqueadas: Optional[List[str]] = None
     fuente: str = "reglas"  # "reglas" o "ia", según qué generó el feedback
-    device_key: Optional[str] = None
 
     class Config:
         json_schema_extra = {
@@ -211,6 +176,15 @@ class StudentProgressResponse(BaseModel):
     tendencia: str  # "mejorando", "estable", "bajando"
 
 
+class CrearJuegoRequest(BaseModel):
+    """Body para crear una sala de juego en vivo a partir de un cuestionario.
+    Con `curso_id` solo entran los estudiantes matriculados en ese curso."""
+    cuestionario_id: int
+    curso_id: Optional[int] = None
+    tiempo_por_pregunta: int = Field(20, ge=5, le=120, description="Segundos por pregunta")
+    permitir_invitados: bool = False
+
+
 class CrearJuegoResponse(BaseModel):
     """Respuesta al crear una sala de juego en vivo"""
     pin: str
@@ -222,6 +196,110 @@ class JuegoEstadoResponse(BaseModel):
     existe: bool
     estado: Optional[str] = None
     jugadores_conectados: int = 0
+    titulo: Optional[str] = None
+    permitir_invitados: bool = False
+    curso_nombre: Optional[str] = None
+
+
+class PreguntaCuestionarioIn(BaseModel):
+    """Pregunta de un cuestionario. Se valida a mano (ver cuestionarios.py) para dar mensajes claros."""
+    enunciado: Optional[str] = None
+    opciones: Optional[List[str]] = None
+    correcta_index: Optional[int] = None
+    tema: Optional[str] = None
+
+
+class CuestionarioIn(BaseModel):
+    titulo: Optional[str] = None
+    descripcion: Optional[str] = None
+    materia: Optional[str] = None
+    preguntas: List[PreguntaCuestionarioIn] = []
+
+
+class CursoIn(BaseModel):
+    """Datos de un curso. Se validan a mano (ver cursos.py). `docente_id` solo lo usa el admin."""
+    nombre: Optional[str] = None
+    paralelo: Optional[str] = None
+    periodo: Optional[str] = None
+    docente_id: Optional[int] = None
+
+
+class UnirseCursoRequest(BaseModel):
+    codigo: Optional[str] = None
+
+
+class CrearIntegrationTokenRequest(BaseModel):
+    """Request de admin para emitir un token de servicio para webhooks de integración"""
+    label: str = Field(..., min_length=1)
+    ttl_horas: int = Field(..., gt=0)
+
+
+class IntegrationTokenCreatedResponse(BaseModel):
+    """Token recién creado: el valor en texto plano solo se devuelve acá, una única vez"""
+    id: int
+    label: str
+    token: str
+    expira_en: datetime
+
+
+class IntegrationTokenResponse(BaseModel):
+    """Token de integración listado, sin el valor en texto plano"""
+    id: int
+    label: str
+    creado_en: datetime
+    expira_en: datetime
+    revocado: bool
+    expirado: bool
+
+
+class ActualizarIntegrationTokenRequest(BaseModel):
+    """Request de admin para revocar un token de integración"""
+    revocado: bool
+
+
+class IntegracionToggleRequest(BaseModel):
+    habilitada: bool
+
+
+class _WebhookBase(BaseModel):
+    """El estudiante se identifica por `usuario` o `cedula` (al menos uno). `event_id` (opcional) hace
+    el envío idempotente: repetirlo con los mismos datos devuelve el mismo resultado sin duplicar el intento."""
+    usuario: Optional[str] = Field(None, example="mperez")
+    cedula: Optional[str] = Field(None, example="1710034065")
+    event_id: Optional[str] = Field(None, min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def _identifica_estudiante(self):
+        if not (self.usuario or "").strip() and not (self.cedula or "").strip():
+            raise ValueError("Indica el usuario o la cédula del estudiante")
+        return self
+
+
+class KahootWebhookRequest(_WebhookBase):
+    """Payload tipo webhook para Kahoot"""
+    score: float = Field(..., ge=0, le=100, example=75)
+    materia: Optional[str] = Field(None, example="Matemáticas")
+    tema: Optional[str] = Field(None, example="Ecuaciones")
+    correct_answers: Optional[int] = Field(None, example=8)
+    incorrect_answers: Optional[int] = Field(None, example=2)
+    time_spent: Optional[float] = Field(None, ge=0, example=120)
+    errors: Optional[List[str]] = Field(None, example=["operaciones", "signos"])
+
+
+class QuizizzWebhookRequest(_WebhookBase):
+    """Payload tipo webhook para Quizizz"""
+    score: float = Field(..., ge=0, le=100, example=72)
+    materia: Optional[str] = Field(None, example="Ciencias Naturales")
+    tema: Optional[str] = Field(None, example="Sistema digestivo")
+    quiz_id: Optional[str] = Field(None, example="quiz_456")
+    time_spent: Optional[float] = Field(None, ge=0, example=150)
+    errors: Optional[List[str]] = Field(None, example=["conceptos", "lectura"])
+
+
+class ClasscraftWebhookRequest(_WebhookBase):
+    """Payload para Classcraft"""
+    score: float = Field(..., ge=0, le=100, example=80)
+    topic: str = Field(..., min_length=1, example="Fracciones")
 
 
 class BannedNicknameRequest(BaseModel):

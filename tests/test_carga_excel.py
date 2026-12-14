@@ -105,7 +105,7 @@ class CargaExcelTests(unittest.TestCase):
 
     def _subir(self, filename, contenido, content_type, headers=None):
         return self.client.post(
-            "/integraciones/carga-manual/upload",
+            "/docente/carga-masiva",
             files={"archivo": (filename, contenido, content_type)},
             headers=self.headers if headers is None else headers,
         )

@@ -1,15 +1,17 @@
 """
-Capa de servicio de autenticación (login real para docente/admin).
+Capa de servicio de autenticación (login real para estudiante/docente/admin).
 Solo stdlib: hashlib, secrets, hmac.
 """
 import hashlib
 import hmac
 import logging
 import os
+import re
 import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -77,13 +79,12 @@ def invalidate_session(db: Session, token: str) -> None:
 def create_integration_token(db: Session, label: str, ttl_horas: int, creado_por: str) -> str:
     """Crea un token de servicio (webhooks de integración) y devuelve el texto plano (solo una vez)."""
     token = secrets.token_urlsafe(32)
-    integration_token = IntegrationToken(
+    db.add(IntegrationToken(
         label=label,
         token_hash=_hash_token(token),
         expira_en=datetime.utcnow() + timedelta(hours=ttl_horas),
         creado_por=creado_por,
-    )
-    db.add(integration_token)
+    ))
     db.commit()
     return token
 
@@ -92,66 +93,52 @@ def validate_integration_token(db: Session, token: str) -> Optional[IntegrationT
     """Devuelve el IntegrationToken si es válido, no está revocado y no expiró."""
     if not token:
         return None
-    integration_token = db.query(IntegrationToken).filter(
-        IntegrationToken.token_hash == _hash_token(token)
-    ).first()
-    if not integration_token:
+    registro = db.query(IntegrationToken).filter(IntegrationToken.token_hash == _hash_token(token)).first()
+    if not registro or registro.revocado or registro.expira_en < datetime.utcnow():
         return None
-    if integration_token.revocado:
-        return None
-    if integration_token.expira_en < datetime.utcnow():
-        return None
-    return integration_token
+    return registro
 
 
 def revoke_integration_token(db: Session, token_id: int) -> bool:
     """Marca un token como revocado. Devuelve False si el id no existe."""
-    integration_token = db.query(IntegrationToken).filter(IntegrationToken.id == token_id).first()
-    if not integration_token:
+    registro = db.query(IntegrationToken).filter(IntegrationToken.id == token_id).first()
+    if not registro:
         return False
-    integration_token.revocado = True
+    registro.revocado = True
     db.commit()
     return True
+
+
+def cambiar_password(db: Session, user: AccountUser, password_actual: str, password_nueva: str) -> Optional[str]:
+    """Cambia la contraseña y apaga `debe_cambiar_password`. Devuelve un mensaje de error (en español)
+    si no se pudo; None si se cambió."""
+    if not verify_password(password_actual, user.password_hash, user.password_salt):
+        return "La contraseña actual no es correcta"
+    if len(password_nueva) < 6:
+        return "La contraseña nueva debe tener al menos 6 caracteres"
+    if len(password_nueva) > 128:
+        return "La contraseña nueva es demasiado larga (máximo 128 caracteres)"
+    if password_nueva == password_actual:
+        return "La contraseña nueva debe ser distinta de la actual"
+    user.password_hash, user.password_salt = create_password(password_nueva)
+    user.debe_cambiar_password = False
+    db.commit()
+    return None
 
 
 def login(db: Session, username: str, password: str) -> Optional[AccountUser]:
     """Valida credenciales; no revela si el usuario existe."""
     user = db.query(AccountUser).filter(AccountUser.username == username).first()
+    if user is None:
+        # Los usuarios de estudiante se guardan en minúscula y se escriben sin distinguir mayúsculas.
+        user = db.query(AccountUser).filter(
+            func.lower(AccountUser.username) == username.lower(), AccountUser.role == "estudiante"
+        ).first()
     if not user or not user.activo:
         return None
     if not verify_password(password, user.password_hash, user.password_salt):
         return None
     return user
-
-
-def generar_device_key() -> str:
-    """Secreto opaco que el navegador guarda (localStorage) para 'reclamar' un student_id."""
-    return secrets.token_urlsafe(24)
-
-
-def verificar_o_reclamar_device_key(
-    estudiante: StudentProfile, device_key_provisto: Optional[str]
-) -> tuple[bool, str]:
-    """
-    Si `estudiante` todavía no tiene device key (nadie la reclamó), la reclama ahora:
-    usa `device_key_provisto` si vino, o genera una nueva, y guarda su hash. Devuelve
-    (True, device_key_usada).
-    Si ya tiene una, compara el hash de `device_key_provisto` contra el guardado
-    (hmac.compare_digest). Coincide -> (True, device_key_provisto); si no (o no vino
-    ninguna) -> (False, "").
-    No hace db.commit(): el caller decide cuándo conviene comitear.
-    """
-    if estudiante.device_key_hash is None:
-        device_key_usada = device_key_provisto or generar_device_key()
-        estudiante.device_key_hash = _hash_token(device_key_usada)
-        return True, device_key_usada
-
-    if device_key_provisto and hmac.compare_digest(
-        _hash_token(device_key_provisto), estudiante.device_key_hash
-    ):
-        return True, device_key_provisto
-
-    return False, ""
 
 
 def seed_admin_if_needed(db: Session) -> None:
@@ -164,7 +151,7 @@ def seed_admin_if_needed(db: Session) -> None:
     if username == "admin" and password == "changeme123":
         logger.warning(
             "Usando credenciales por defecto para el admin semilla (admin/changeme123). "
-            "Definí ADMIN_SEED_USERNAME y ADMIN_SEED_PASSWORD en producción."
+            "Define ADMIN_SEED_USERNAME y ADMIN_SEED_PASSWORD en producción."
         )
 
     password_hash, password_salt = create_password(password)
@@ -180,3 +167,59 @@ def seed_admin_if_needed(db: Session) -> None:
     except IntegrityError:
         # Otro worker ganó la carrera y ya creó el admin semilla; no es un error real.
         db.rollback()
+
+
+# ============ CUENTAS DE ESTUDIANTE ============
+
+PREFIJO_STUDENT_ID = "est-"
+USUARIO_PATRON = re.compile(r"^[a-z0-9._-]{3,30}$")
+
+
+def student_id_de_usuario(usuario: str) -> str:
+    """student_id determinista de la cuenta de un estudiante (único porque `usuario` lo es)."""
+    return f"{PREFIJO_STUDENT_ID}{usuario}"
+
+
+def usuario_de_student_id(student_id: str) -> Optional[str]:
+    """Inverso de `student_id_de_usuario`; None si el id no viene de una cuenta de estudiante."""
+    if student_id and student_id.startswith(PREFIJO_STUDENT_ID):
+        return student_id[len(PREFIJO_STUDENT_ID):]
+    return None
+
+
+def validar_registro(nombre: str, usuario: str, password: str) -> Optional[str]:
+    """Mensaje de error (en español) si los datos de registro no son válidos; None si lo son."""
+    if not nombre.strip():
+        return "El nombre es obligatorio"
+    if len(nombre.strip()) > 60:
+        return "El nombre es demasiado largo (máximo 60 caracteres)"
+    if not USUARIO_PATRON.match(usuario):
+        return "El usuario debe tener entre 3 y 30 caracteres: letras, números, punto, guion o guion bajo"
+    if len(password) < 6:
+        return "La contraseña debe tener al menos 6 caracteres"
+    if len(password) > 128:
+        return "La contraseña es demasiado larga (máximo 128 caracteres)"
+    return None
+
+
+def registrar_estudiante(db: Session, nombre: str, usuario: str, password: str) -> Optional[AccountUser]:
+    """Crea la cuenta (rol estudiante) y su StudentProfile enlazado en una sola transacción.
+    `usuario` ya viene normalizado en minúscula. Devuelve None si el usuario no está disponible."""
+    student_id = student_id_de_usuario(usuario)
+    existe = db.query(AccountUser).filter(func.lower(AccountUser.username) == usuario).first()
+    if existe or db.query(StudentProfile).filter(StudentProfile.student_id == student_id).first():
+        return None
+    password_hash, password_salt = create_password(password)
+    user = AccountUser(
+        username=usuario, password_hash=password_hash, password_salt=password_salt,
+        role="estudiante", activo=True,
+    )
+    db.add(user)
+    db.add(StudentProfile(student_id=student_id, nombre=nombre.strip()))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()  # carrera: otro registro ganó el mismo usuario
+        return None
+    db.refresh(user)
+    return user

@@ -79,7 +79,6 @@ chatbot_educativo/
 ├── requirements.txt             (Dependencias)
 ├── README.md                    (Documentación)
 ├── PROPUESTA_ACADEMICA_IA.md    (Análisis de opciones)
-├── INTEGRACION_PLATAFORMAS.py   (Webhooks y arquitectura)
 └── students.db                  (BD SQLite - se crea automático)
 ```
 

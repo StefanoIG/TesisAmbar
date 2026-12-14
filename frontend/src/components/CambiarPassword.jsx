@@ -1,0 +1,116 @@
+import { useState } from 'react'
+import { KeyRound, LogOut, X } from 'lucide-react'
+import { cambiarPassword } from '../api.js'
+import { Button, Field, Input, Notice } from './ui'
+
+// Formulario: contraseña actual, nueva y confirmación. onListo() se llama tras cambiarla.
+export function FormCambiarPassword({ sesion, onSesionExpirada, onListo, onCancelar }) {
+  const [valores, setValores] = useState({ actual: '', nueva: '', confirmar: '' })
+  const [error, setError] = useState('')
+  const [enviando, setEnviando] = useState(false)
+
+  const cambiar = (campo) => (event) => setValores((prev) => ({ ...prev, [campo]: event.target.value }))
+
+  async function enviar(event) {
+    event.preventDefault()
+    setError('')
+    if (!valores.actual) return setError('Ingresa tu contraseña actual.')
+    if (valores.nueva.length < 6) return setError('La contraseña nueva debe tener al menos 6 caracteres.')
+    if (valores.nueva === valores.actual) return setError('La contraseña nueva debe ser distinta de la actual.')
+    if (valores.nueva !== valores.confirmar) return setError('Las contraseñas nuevas no coinciden.')
+    setEnviando(true)
+    try {
+      await cambiarPassword(sesion.token, valores.actual, valores.nueva, onSesionExpirada)
+      onListo()
+    } catch (err) {
+      setError(err.message)
+      setEnviando(false)
+    }
+  }
+
+  return (
+    <form onSubmit={enviar} noValidate className="flex flex-col gap-4">
+      <Field label="Contraseña actual">
+        <Input type="password" autoComplete="current-password" value={valores.actual} onChange={cambiar('actual')} autoFocus />
+      </Field>
+      <Field label="Contraseña nueva" help="Mínimo 6 caracteres y distinta de la actual.">
+        <Input type="password" autoComplete="new-password" value={valores.nueva} onChange={cambiar('nueva')} />
+      </Field>
+      <Field label="Confirmar contraseña nueva">
+        <Input type="password" autoComplete="new-password" value={valores.confirmar} onChange={cambiar('confirmar')} />
+      </Field>
+      {error && <Notice tone="danger">{error}</Notice>}
+      <div className="flex gap-2">
+        <Button type="submit" size="lg" full={!onCancelar} disabled={enviando}>
+          {enviando ? 'Guardando...' : 'Cambiar contraseña'}
+        </Button>
+        {onCancelar && (
+          <Button variant="secondary" size="lg" onClick={onCancelar} disabled={enviando}>
+            Cancelar
+          </Button>
+        )}
+      </div>
+    </form>
+  )
+}
+
+// Pantalla completa obligatoria mientras debe_cambiar_password sea true.
+export function PasswordForzada({ sesion, onSesionExpirada, onListo, onLogout }) {
+  return (
+    <div className="min-h-screen bg-paper flex flex-col items-center justify-center px-5 py-10">
+      <div className="w-full max-w-sm flex flex-col gap-5">
+        <div className="text-center">
+          <p className="text-xs font-medium text-clay-600 uppercase tracking-wide mb-1.5">Primer ingreso</p>
+          <h1 className="font-display text-2xl font-medium tracking-tight">Cambia tu contraseña temporal</h1>
+          <p className="text-sm text-ink-muted mt-2">
+            Tu cuenta se creó con una contraseña temporal. Elige una nueva para continuar.
+          </p>
+        </div>
+        <div className="bg-surface border border-line rounded-lg p-6">
+          <FormCambiarPassword sesion={sesion} onSesionExpirada={onSesionExpirada} onListo={onListo} />
+        </div>
+        <button
+          type="button"
+          onClick={onLogout}
+          className="self-center inline-flex items-center gap-1.5 text-sm text-ink-muted hover:text-ink rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
+        >
+          <LogOut size={14} />
+          Cerrar sesión
+        </button>
+      </div>
+    </div>
+  )
+}
+
+// Panel superpuesto (desde la barra lateral) para cambiar la contraseña voluntariamente.
+export function PanelCambiarPassword({ sesion, onSesionExpirada, onCerrar }) {
+  const [listo, setListo] = useState(false)
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/30 px-4" role="dialog" aria-modal="true" aria-label="Cambiar contraseña">
+      <div className="w-full max-w-sm bg-surface border border-line rounded-lg shadow-float p-6 flex flex-col gap-4">
+        <div className="flex items-start justify-between gap-3">
+          <h2 className="text-base font-semibold text-ink flex items-center gap-2">
+            <KeyRound size={16} className="text-moss-500" />
+            Cambiar contraseña
+          </h2>
+          <button
+            type="button"
+            onClick={onCerrar}
+            aria-label="Cerrar"
+            className="text-ink-muted hover:text-ink rounded-lg p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        {listo ? (
+          <>
+            <Notice tone="success">Tu contraseña se actualizó.</Notice>
+            <Button onClick={onCerrar}>Listo</Button>
+          </>
+        ) : (
+          <FormCambiarPassword sesion={sesion} onSesionExpirada={onSesionExpirada} onListo={() => setListo(true)} onCancelar={onCerrar} />
+        )}
+      </div>
+    </div>
+  )
+}

@@ -18,7 +18,7 @@ import main
 from analytics import StudentAnalytics
 from database import Base
 from models import Achievement, AttemptHistory, DailyStreak, StudentProfile
-from schemas import KahootWebhookRequest, QuizizzWebhookRequest, StudentAttemptRequest
+from schemas import StudentAttemptRequest
 
 
 class AnalyticsLogicTests(unittest.TestCase):
@@ -40,12 +40,9 @@ class AnalyticsLogicTests(unittest.TestCase):
         self.engine.dispose()
 
     def attempt(self, score, **kwargs):
-        # enforce_device_key=False: estos tests ejercitan la lógica de análisis/puntos/
-        # idempotencia (igual que un caller interno tipo webhook), no la protección de
-        # device key, que tiene su propia suite en test_device_key.py.
         return main._procesar_intento_con_idempotencia(StudentAttemptRequest(
             student_id="S1", puntaje=score, **kwargs
-        ), self.db, enforce_device_key=False)
+        ), self.db)
 
     def test_current_attempt_is_flushed_before_analysis(self):
         self.attempt(50, materia="Math")
@@ -133,15 +130,9 @@ class AnalyticsLogicTests(unittest.TestCase):
         self.assertEqual(self.db.query(AttemptHistory).count(), 3)
 
     def test_negative_times_are_rejected(self):
-        for schema, score_field, time_field in (
-            (StudentAttemptRequest, "puntaje", "tiempo_respuesta"),
-            (KahootWebhookRequest, "score", "time_spent"),
-            (QuizizzWebhookRequest, "score", "time_spent"),
-        ):
-            with self.subTest(schema=schema.__name__):
-                with self.assertRaises(ValidationError):
-                    schema(student_id="S1", **{score_field: 80, time_field: -1})
-                schema(student_id="S1", **{score_field: 80, time_field: 0})
+        with self.assertRaises(ValidationError):
+            StudentAttemptRequest(student_id="S1", puntaje=80, tiempo_respuesta=-1)
+        StudentAttemptRequest(student_id="S1", puntaje=80, tiempo_respuesta=0)
 
     def test_reused_event_with_changed_data_is_rejected(self):
         self.attempt(70, external_event_id="event-1")
@@ -162,11 +153,6 @@ class AnalyticsLogicTests(unittest.TestCase):
         self.ai.generar_feedback.side_effect = original_feedback
         self.attempt(100, external_event_id="retry-1")
         self.assertEqual(self.db.query(AttemptHistory).count(), 1)
-
-    def test_demo_route_only_accepts_post(self):
-        routes = [r for r in main.app.routes if r.path == "/integraciones/test-kahoot"]
-        self.assertEqual(len(routes), 1)
-        self.assertEqual(routes[0].methods, {"POST"})
 
     def test_existing_database_is_upgraded_without_losing_attempts(self):
         legacy = create_engine("sqlite:///:memory:")

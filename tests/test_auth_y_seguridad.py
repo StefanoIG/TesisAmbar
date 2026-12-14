@@ -22,8 +22,7 @@ import auth
 import main
 from ai_engine import AIFeedbackEngine
 from database import Base, get_db
-from models import AccountUser, IntegrationToken, UserSession
-from schemas import FeedbackResponse
+from models import AccountUser, StudentProfile, UserSession
 
 
 class AuthenticationTests(unittest.TestCase):
@@ -51,16 +50,12 @@ class AuthenticationTests(unittest.TestCase):
 
     def setUp(self):
         self.addCleanup(self._limpiar_cuentas)
-        with self.factory() as session:
-            self.service_token = auth.create_integration_token(
-                session, "test-service", ttl_horas=1, creado_por="admin-seed"
-            )
 
     def _limpiar_cuentas(self):
         with self.factory() as session:
             session.query(UserSession).delete()
             session.query(AccountUser).delete()
-            session.query(IntegrationToken).delete()
+            session.query(StudentProfile).delete()
             session.commit()
 
     def _crear_cuenta_docente(self, username="profe-test", password="clave-test", role="docente"):
@@ -82,7 +77,7 @@ class AuthenticationTests(unittest.TestCase):
     def test_teacher_wrong_or_foreign_token(self):
         for headers in (
             {"Authorization": "Bearer not-a-real-token"},
-            {"X-Role-Token": self.service_token},  # el token de integración no sirve para docente
+            {"X-Role-Token": "no-se-usa-mas"},
         ):
             with self.subTest(headers=headers):
                 self.assertEqual(self.client.get(
@@ -104,135 +99,35 @@ class AuthenticationTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
 
-    def test_webhooks_require_service_token(self):
-        feedback = FeedbackResponse(
-            mensaje="test", recomendacion="test", nivel="mantener", puntos_obtenidos=0
+    def test_estudiante_no_accede_a_rutas_de_docente_ni_admin(self):
+        registro = self.client.post(
+            "/auth/registro", json={"nombre": "Ana", "usuario": "ana.est", "password": "secreto1"}
         )
-        for path in ("/integraciones/kahoot/webhook", "/integraciones/quizizz/webhook"):
-            with self.subTest(path=path), patch.object(
-                main, "_procesar_intento_con_idempotencia", return_value=feedback
-            ) as process:
-                payload = {"student_id": "test-student", "score": 80}
-                for headers in ({}, {"X-Role-Token": "not-a-real-token"}):
-                    self.assertEqual(self.client.post(path, json=payload, headers=headers).status_code, 401)
-                process.assert_not_called()
-                response = self.client.post(
-                    path, json=payload, headers={"X-Role-Token": self.service_token}
-                )
-                self.assertEqual(response.status_code, 200)
-                process.assert_called_once()
+        self.assertEqual(registro.status_code, 200)
+        headers = {"Authorization": f"Bearer {registro.json()['token']}"}
+        for path in ("/docente/resumen-curso", "/docente/alertas", "/docente/estudiantes",
+                     "/docente/cuestionarios", "/docente/juegos"):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path, headers=headers).status_code, 403)
+        self.assertEqual(self.client.get("/admin/docentes", headers=headers).status_code, 403)
+        self.assertEqual(self.client.post("/juegos", headers=headers, json={"cuestionario_id": 1}).status_code, 403)
 
-    def test_classcraft_requires_service_token(self):
-        feedback = FeedbackResponse(
-            mensaje="test", recomendacion="test", nivel="mantener", puntos_obtenidos=0
-        )
-        with patch.object(main, "_procesar_intento_con_idempotencia", return_value=feedback) as process:
-            params = {"student_id": "test-student", "score": 80, "topic": "tema"}
-            self.assertEqual(
-                self.client.post("/integraciones/classcraft/resultado", params=params).status_code, 401
-            )
-            process.assert_not_called()
-            response = self.client.post(
-                "/integraciones/classcraft/resultado", params=params,
-                headers={"X-Role-Token": self.service_token},
-            )
-            self.assertEqual(response.status_code, 200)
-            process.assert_called_once()
-
-    def test_revoked_integration_token_stops_working(self):
-        with self.factory() as session:
-            token_valor = auth.create_integration_token(session, "temp", ttl_horas=1, creado_por="admin-seed")
-            registro = session.query(IntegrationToken).filter(
-                IntegrationToken.token_hash == auth._hash_token(token_valor)
-            ).first()
-            self.assertTrue(auth.revoke_integration_token(session, registro.id))
-
-        response = self.client.post(
-            "/integraciones/classcraft/resultado",
-            params={"student_id": "test-student", "score": 80, "topic": "tema"},
-            headers={"X-Role-Token": token_valor},
-        )
-        self.assertEqual(response.status_code, 401)
-
-    def test_expired_integration_token_stops_working(self):
-        with self.factory() as session:
-            token_valor = auth.create_integration_token(session, "temp", ttl_horas=-1, creado_por="admin-seed")
-
-        response = self.client.post(
-            "/integraciones/classcraft/resultado",
-            params={"student_id": "test-student", "score": 80, "topic": "tema"},
-            headers={"X-Role-Token": token_valor},
-        )
-        self.assertEqual(response.status_code, 401)
-
-    def test_integration_tokens_admin_requires_admin_role(self):
-        for path, method in (
-            ("/admin/integraciones/tokens", "post"),
-            ("/admin/integraciones/tokens", "get"),
-            ("/admin/integraciones/tokens/1", "patch"),
-        ):
-            with self.subTest(path=path, method=method):
-                call = getattr(self.client, method)
-                kwargs = {"json": {"label": "x", "ttl_horas": 1}} if method in ("post", "patch") else {}
-                self.assertEqual(call(path, **kwargs).status_code, 401)
-
-        docente_token = self._crear_cuenta_docente(role="docente")
-        headers = {"Authorization": f"Bearer {docente_token}"}
-        self.assertEqual(
-            self.client.post(
-                "/admin/integraciones/tokens", json={"label": "x", "ttl_horas": 1}, headers=headers
-            ).status_code, 403
-        )
-        self.assertEqual(self.client.get("/admin/integraciones/tokens", headers=headers).status_code, 403)
-        self.assertEqual(
-            self.client.patch(
-                "/admin/integraciones/tokens/1", json={"revocado": True}, headers=headers
-            ).status_code, 403
-        )
-
-    def test_integration_tokens_crud_as_admin(self):
-        admin_token = self._crear_cuenta_docente(username="admin-tokens", role="admin")
-        headers = {"Authorization": f"Bearer {admin_token}"}
-
-        creado = self.client.post(
-            "/admin/integraciones/tokens", json={"label": "Kahoot", "ttl_horas": 1}, headers=headers
-        )
-        self.assertEqual(creado.status_code, 200)
-        body = creado.json()
-        self.assertIn("token", body)
-        token_id = body["id"]
-
-        listado = self.client.get("/admin/integraciones/tokens", headers=headers)
-        self.assertEqual(listado.status_code, 200)
-        encontrado = next(t for t in listado.json() if t["id"] == token_id)
-        self.assertNotIn("token", encontrado)
-        self.assertFalse(encontrado["revocado"])
-        self.assertFalse(encontrado["expirado"])
-
-        revocado = self.client.patch(
-            f"/admin/integraciones/tokens/{token_id}", json={"revocado": True}, headers=headers
-        )
-        self.assertEqual(revocado.status_code, 200)
-
-        not_found = self.client.patch(
-            "/admin/integraciones/tokens/999999", json={"revocado": True}, headers=headers
-        )
-        self.assertEqual(not_found.status_code, 404)
-
-        webhook_response = self.client.post(
-            "/integraciones/classcraft/resultado",
-            params={"student_id": "test-student", "score": 80, "topic": "tema"},
-            headers={"X-Role-Token": body["token"]},
-        )
-        self.assertEqual(webhook_response.status_code, 401)
-
-    def test_test_kahoot_requires_docente_session(self):
-        self.assertEqual(self.client.post("/integraciones/test-kahoot").status_code, 401)
+    def test_docente_no_usa_endpoints_de_estudiante(self):
         token = self._crear_cuenta_docente(role="docente")
-        response = self.client.post(
-            "/integraciones/test-kahoot", headers={"Authorization": f"Bearer {token}"}
-        )
-        self.assertEqual(response.status_code, 200)
+        headers = {"Authorization": f"Bearer {token}"}
+        self.assertEqual(self.client.post("/estudiante/intento", headers=headers, json={"puntaje": 50}).status_code, 403)
+        self.assertEqual(self.client.post("/chatbot/mensaje", headers=headers, json={"mensaje": "hola"}).status_code, 403)
+
+    def test_rutas_viejas_de_integraciones_siguen_sin_existir(self):
+        # Los webhooks de plataformas y los tokens volvieron (ver tests/test_integraciones.py); estas no.
+        rutas = {r.path for r in main.app.routes}
+        for path in ("/integraciones/test-kahoot", "/integraciones/documentacion",
+                     "/integraciones/carga-manual/upload"):
+            with self.subTest(path=path):
+                self.assertNotIn(path, rutas)
+                # 404 (o 405 si el fallback GET de la SPA compilada captura la ruta)
+                self.assertIn(self.client.post(path).status_code, (404, 405))
+                self.assertIn(self.client.get(path).status_code, (404, 405))
 
     def test_cors_allows_only_configured_origin(self):
         for origin, expected in (("http://localhost:5500", 200), ("https://untrusted.example", 400)):
@@ -240,7 +135,7 @@ class AuthenticationTests(unittest.TestCase):
                 response = self.client.options("/docente/resumen-curso", headers={
                     "Origin": origin,
                     "Access-Control-Request-Method": "GET",
-                    "Access-Control-Request-Headers": "X-Role-Token",
+                    "Access-Control-Request-Headers": "Authorization",
                 })
                 self.assertEqual(response.status_code, expected)
                 self.assertNotIn("access-control-allow-credentials", response.headers)

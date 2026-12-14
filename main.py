@@ -3,6 +3,8 @@ from fastapi import (
     WebSocket, WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 from typing import Optional
@@ -11,29 +13,41 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import random
+import secrets
+import time
+from pathlib import Path
 
 import auth
+import cuestionarios
+import cursos as cursos_svc
+import estudiantes_carga
+import integraciones
 from database import SessionLocal, get_db, init_db, get_db_info
 from models import (
-    AccountUser, AppConfig, IntegrationToken, StudentProfile, AttemptHistory,
+    AccountUser, AppConfig, StudentProfile, AttemptHistory,
     Achievement, DailyStreak, AgentMessage, BannedNickname, GameSession,
+    Cuestionario, ParticipacionJuego, RespuestaJuego, Curso, Matricula, IntegrationToken,
 )
 from schemas import (
     StudentAttemptRequest, FeedbackResponse, StudentProgressResponse,
     StudentProfileResponse,
-    ChatMessageRequest, ChatMessageResponse,
-    KahootWebhookRequest, QuizizzWebhookRequest,
-    LoginRequest, LoginResponse, MeResponse,
+    ChatMessageRequest, ChatMessageResponse, IntentoEstudianteRequest,
+    LoginRequest, LoginResponse, MeResponse, RegistroEstudianteRequest,
     CrearDocenteRequest, DocenteResponse, ActualizarDocenteRequest,
-    CrearIntegrationTokenRequest, IntegrationTokenCreatedResponse,
-    IntegrationTokenResponse, ActualizarIntegrationTokenRequest,
+    CuestionarioIn, CursoIn, UnirseCursoRequest, CambiarPasswordRequest,
+    CrearIntegrationTokenRequest, IntegrationTokenCreatedResponse, IntegrationTokenResponse,
+    ActualizarIntegrationTokenRequest, IntegracionToggleRequest,
+    KahootWebhookRequest, QuizizzWebhookRequest, ClasscraftWebhookRequest,
     LlmConfigResponse, LlmConfigUpdateRequest,
-    CrearJuegoResponse, JuegoEstadoResponse,
+    CrearJuegoRequest, CrearJuegoResponse, JuegoEstadoResponse,
     BannedNicknameRequest, BannedNicknameResponse,
 )
 from analytics import StudentAnalytics
 from ai_engine import get_ai_engine
+
+logger = logging.getLogger("main")
 
 # Inicializar FastAPI
 app = FastAPI(
@@ -48,7 +62,8 @@ import os
 cors_origins = [
     origin.strip().rstrip("/")
     for origin in os.getenv(
-        "CORS_ORIGINS", "http://localhost:5500,http://127.0.0.1:5500"
+        "CORS_ORIGINS",
+        "http://localhost:5500,http://127.0.0.1:5500,http://localhost:5173,http://127.0.0.1:5173",
     ).split(",")
     if origin.strip()
 ]
@@ -59,8 +74,10 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "PUT"],
-    allow_headers=["Content-Type", "X-Role-Token", "Authorization"],
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
+    allow_headers=["Content-Type", "Authorization"],
+    # Lets the frontend read the export filename when served from another origin (Vite dev).
+    expose_headers=["Content-Disposition"],
 )
 
 # ============ STARTUP ============
@@ -72,14 +89,16 @@ def startup_event():
     db = SessionLocal()
     try:
         auth.seed_admin_if_needed(db)
+        cuestionarios.seed_cuestionario_ejemplo(db)
     finally:
         db.close()
     print(f"[OK] BD inicializada: {get_db_info()}")
 
 
+
 # ============ RUTAS PÚBLICAS ============
 
-@app.get("/")
+@app.get("/api/info")
 def root(db: Session = Depends(get_db)):
     """Información del servidor"""
     engine = get_ai_engine(db)
@@ -93,58 +112,185 @@ def root(db: Session = Depends(get_db)):
             "model": engine.model,
         },
         "endpoints": {
-            "POST /estudiante/inicio": "Obtener perfil/inicializar",
-            "POST /estudiante/intento": "Procesar intento y generar feedback",
-            "POST /chatbot/mensaje": "Conversación con memoria interna",
-            "GET /estudiante/historial": "Últimos 5 intentos",
-            "GET /estudiante/estadisticas": "Datos de progreso completos"
+            "POST /auth/registro": "Registro de estudiante (inicia sesión)",
+            "POST /auth/login": "Login (estudiante, docente o admin)",
+            "POST /estudiante/intento": "Procesar intento y generar feedback (sesión de estudiante)",
+            "POST /chatbot/mensaje": "Conversación con memoria interna (sesión de estudiante)",
+            "GET /estudiante/historial": "Progreso del estudiante",
+            "GET /estudiante/estadisticas": "Datos de progreso completos",
+            "GET /docente/cuestionarios": "Cuestionarios del docente",
+            "POST /juegos": "Crear partida en vivo desde un cuestionario",
+            "GET /docente/juegos": "Historial de partidas",
+            "GET /docente/cursos": "Cursos del docente (código de inscripción, matrículas)",
+            "POST /estudiante/cursos/unirse": "Matricularse en un curso con su código"
         }
     }
 
 
-# ============ RUTAS ESTUDIANTE ============
+
+# ============ SESIONES, ROLES Y AUTENTICACIÓN ============
+
+def _bearer_token(authorization: Optional[str] = Header(None)) -> str:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Invalid or missing session token")
+    return authorization.split(" ", 1)[1].strip()
+
+
+def require_sesion(
+    token: str = Depends(_bearer_token), db: Session = Depends(get_db)
+) -> AccountUser:
+    """Cualquier sesión válida (estudiante, docente o admin). 401 si no hay sesión válida."""
+    user = auth.validate_session(db, token)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+    return user
+
+
+def require_docente(user: AccountUser = Depends(require_sesion)) -> AccountUser:
+    """Rol docente o admin (403 si la sesión es de un estudiante)."""
+    if user.role not in ("docente", "admin"):
+        raise HTTPException(status_code=403, detail="Se requiere rol docente o admin")
+    return user
+
+
+def require_admin(user: AccountUser = Depends(require_sesion)) -> AccountUser:
+    """Exige rol admin (401 sin sesión válida, 403 si no es admin)."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin role required")
+    return user
+
+
+MENSAJE_CAMBIAR_PASSWORD = "Debes cambiar tu contraseña temporal"
+
+
+def require_estudiante(user: AccountUser = Depends(require_sesion)) -> AccountUser:
+    """Exige rol estudiante (403 si la sesión es de docente/admin). Mientras la cuenta tenga una
+    contraseña temporal (`debe_cambiar_password`) solo se permite /auth/cambiar-password, /auth/me y /auth/logout."""
+    if user.role != "estudiante":
+        raise HTTPException(status_code=403, detail="Se requiere una cuenta de estudiante")
+    if user.debe_cambiar_password:
+        raise HTTPException(status_code=403, detail=MENSAJE_CAMBIAR_PASSWORD)
+    return user
+
+
+def _perfil_estudiante(db: Session, user: AccountUser) -> StudentProfile:
+    """StudentProfile enlazado a la cuenta de estudiante (se crea si faltara)."""
+    student_id = auth.student_id_de_usuario(user.username)
+    perfil = db.query(StudentProfile).filter(StudentProfile.student_id == student_id).first()
+    if not perfil:
+        perfil = StudentProfile(student_id=student_id, nombre=user.username)
+        db.add(perfil)
+        db.commit()
+        db.refresh(perfil)
+    return perfil
+
+
+def _respuesta_sesion(db: Session, token: str, user: AccountUser) -> LoginResponse:
+    nombre = student_id = None
+    if user.role == "estudiante":
+        perfil = _perfil_estudiante(db, user)
+        nombre, student_id = perfil.nombre, perfil.student_id
+    return LoginResponse(
+        token=token, role=user.role, username=user.username, nombre=nombre, student_id=student_id,
+        debe_cambiar_password=bool(user.debe_cambiar_password),
+    )
+
+
+@app.post("/auth/login", response_model=LoginResponse)
+def login(request: LoginRequest, db: Session = Depends(get_db)):
+    """Login de estudiante, docente o admin con usuario y contraseña."""
+    user = auth.login(db, request.username, request.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    token = auth.create_session(db, user)
+    return _respuesta_sesion(db, token, user)
+
+
+@app.post("/auth/registro", response_model=LoginResponse)
+def registro_estudiante(request: RegistroEstudianteRequest, db: Session = Depends(get_db)):
+    """Registro público de un estudiante: crea cuenta + perfil y devuelve la misma
+    respuesta que /auth/login (inicio de sesión automático)."""
+    usuario = request.usuario.strip().lower()
+    error = auth.validar_registro(request.nombre, usuario, request.password)
+    if error:
+        raise HTTPException(status_code=422, detail=error)
+    curso = None
+    if (request.codigo_curso or "").strip():
+        # Se valida ANTES de crear la cuenta: un código inválido no deja una cuenta a medias.
+        curso = cursos_svc.buscar_por_codigo(db, request.codigo_curso)
+        if curso is None or not curso.activo:
+            raise HTTPException(status_code=422, detail="El código de curso no es válido")
+    user = auth.registrar_estudiante(db, request.nombre, usuario, request.password)
+    if user is None:
+        raise HTTPException(status_code=409, detail="Ese nombre de usuario ya está en uso")
+    if curso is not None:
+        cursos_svc.matricular(db, curso.id, auth.student_id_de_usuario(user.username))
+    token = auth.create_session(db, user)
+    return _respuesta_sesion(db, token, user)
+
+
+@app.post("/auth/logout")
+def logout(token: str = Depends(_bearer_token), db: Session = Depends(get_db)):
+    """Invalida la sesión actual."""
+    auth.invalidate_session(db, token)
+    return {"detail": "logged out"}
+
+
+@app.get("/auth/me", response_model=MeResponse)
+def me(user: AccountUser = Depends(require_sesion), db: Session = Depends(get_db)):
+    """Usuario actual a partir de la sesión (cualquier rol)."""
+    nombre = student_id = None
+    if user.role == "estudiante":
+        perfil = _perfil_estudiante(db, user)
+        nombre, student_id = perfil.nombre, perfil.student_id
+    return MeResponse(
+        username=user.username, role=user.role, nombre=nombre, student_id=student_id,
+        debe_cambiar_password=bool(user.debe_cambiar_password),
+    )
+
+
+@app.post("/auth/cambiar-password")
+def cambiar_password(
+    request: CambiarPasswordRequest, user: AccountUser = Depends(require_sesion), db: Session = Depends(get_db)
+):
+    """Cambia la contraseña de la sesión (cualquier rol) y apaga `debe_cambiar_password`."""
+    error = auth.cambiar_password(db, user, request.password_actual, request.password_nueva)
+    if error:
+        raise HTTPException(status_code=400 if "actual no es correcta" in error else 422, detail=error)
+    return {"detail": "Contraseña actualizada"}
+
+
+
+# ============ RUTAS ESTUDIANTE (sesión de estudiante) ============
 
 @app.post("/estudiante/inicio", response_model=StudentProfileResponse)
-def inicio_estudiante(student_id: str = Query(...), nombre: str = Query(None), db: Session = Depends(get_db)):
-    """
-    Obtiene o crea el perfil del estudiante
-    """
-    # Buscar estudiante existente
-    estudiante = db.query(StudentProfile).filter(StudentProfile.student_id == student_id).first()
-    
-    if not estudiante:
-        # Crear nuevo
-        estudiante = StudentProfile(
-            student_id=student_id,
-            nombre=nombre or f"Estudiante {student_id}"
-        )
-        db.add(estudiante)
-        db.commit()
-        db.refresh(estudiante)
-    
-    return estudiante
+def inicio_estudiante(user: AccountUser = Depends(require_estudiante), db: Session = Depends(get_db)):
+    """Perfil del estudiante de la sesión (el student_id sale de la sesión, no del cliente)."""
+    return _perfil_estudiante(db, user)
 
 
 @app.post("/estudiante/intento", response_model=FeedbackResponse)
-def procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_db)):
-    """
-    Ruta pública real. `enforce_device_key` queda fijo en True acá adentro, en vez de ser
-    un parámetro de esta función: FastAPI inspecciona la firma de cualquier función con
-    decorador @app.*, y cualquier parámetro que no sea Depends/Body/path se vuelve un
-    query param público (POST /estudiante/intento?enforce_device_key=false lo apagaría).
-    """
-    return _procesar_intento_con_idempotencia(request, db, enforce_device_key=True)
+@app.post("/chatbot", response_model=FeedbackResponse, include_in_schema=False)  # ruta legacy
+def procesar_intento(
+    request: IntentoEstudianteRequest,
+    user: AccountUser = Depends(require_estudiante),
+    db: Session = Depends(get_db),
+):
+    """Procesa un intento del estudiante de la sesión y devuelve feedback."""
+    perfil = _perfil_estudiante(db, user)
+    intento = StudentAttemptRequest(
+        student_id=perfil.student_id, nombre=perfil.nombre, **request.model_dump()
+    )
+    return _procesar_intento_con_idempotencia(intento, db)
 
 
 def _procesar_intento_con_idempotencia(
-    request: StudentAttemptRequest, db: Session, *, enforce_device_key: bool
+    request: StudentAttemptRequest, db: Session, origen: Optional[str] = None
 ) -> FeedbackResponse:
     """
     Process once per optional external event, including concurrent retries.
-    `enforce_device_key=True` es solo para la ruta pública (arriba) y el endpoint legacy
-    /chatbot. Los webhooks/carga masiva/test-kahoot llaman esta función directo con
-    enforce_device_key=False: ya están autenticados por otro mecanismo (X-Role-Token o
-    sesión docente/admin) y representan a la institución, no a un visitante anónimo.
+    Es el pipeline único (puntos, racha, insignias, analítica) que comparten el intento
+    del estudiante, la carga masiva de Excel y el cierre del juego en vivo.
     """
     from sqlalchemy.exc import IntegrityError
 
@@ -170,39 +316,7 @@ def _procesar_intento_con_idempotencia(
         response = existing_feedback()
         if response is not None:
             return response
-
-        device_key_resultante = None
-        if enforce_device_key:
-            estudiante = db.query(StudentProfile).filter(
-                StudentProfile.student_id == request.student_id
-            ).first()
-            if estudiante:
-                autorizado, device_key_resultante = auth.verificar_o_reclamar_device_key(
-                    estudiante, request.device_key
-                )
-                if not autorizado:
-                    db.commit()  # por si alcanzó a reclamar algo (no debería, ya tenía hash)
-                    raise HTTPException(
-                        status_code=403,
-                        detail="Este ID de estudiante ya está en uso desde otro dispositivo.",
-                    )
-                db.commit()
-
-        respuesta = _procesar_intento(request, db)
-
-        if enforce_device_key:
-            if device_key_resultante is None:
-                # No existía antes: _procesar_intento lo acaba de crear, reclamarlo ahora.
-                estudiante_nuevo = db.query(StudentProfile).filter(
-                    StudentProfile.student_id == request.student_id
-                ).first()
-                _, device_key_resultante = auth.verificar_o_reclamar_device_key(
-                    estudiante_nuevo, request.device_key
-                )
-                db.commit()
-            respuesta.device_key = device_key_resultante
-
-        return respuesta
+        return _procesar_intento(request, db, origen)
     except IntegrityError:
         db.rollback()
         response = existing_feedback()
@@ -214,7 +328,8 @@ def _procesar_intento_con_idempotencia(
         raise
 
 
-def _procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_db)):
+
+def _procesar_intento(request: StudentAttemptRequest, db: Session, origen: Optional[str] = None):
     """
     Procesa un intento del estudiante y retorna feedback inteligente
     """
@@ -244,6 +359,7 @@ def _procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_
         tema=request.tema,
         materia=materia,
         external_event_id=request.external_event_id,
+        origen=origen,
         fecha=request.fecha or datetime.utcnow()
     )
     db.add(nuevo_intento)
@@ -369,6 +485,7 @@ def _procesar_intento(request: StudentAttemptRequest, db: Session = Depends(get_
     return respuesta
 
 
+
 @app.get("/sistema/ia")
 def estado_ia(db: Session = Depends(get_db)):
     """Muestra el estado de la capa IA y si esta operativa."""
@@ -392,33 +509,42 @@ def estado_ia(db: Session = Depends(get_db)):
     }
 
 
+
+def _estudiante_objetivo(student_id: Optional[str], user: AccountUser, db: Session) -> StudentProfile:
+    """Un estudiante solo ve lo suyo (ignora `student_id`); docente/admin eligen con ?student_id=."""
+    if user.role == "estudiante":
+        if user.debe_cambiar_password:
+            raise HTTPException(status_code=403, detail=MENSAJE_CAMBIAR_PASSWORD)
+        return _perfil_estudiante(db, user)
+    if not student_id:
+        raise HTTPException(status_code=422, detail="Indica el student_id del estudiante a consultar")
+    estudiante = db.query(StudentProfile).filter(StudentProfile.student_id == student_id).first()
+    if not estudiante:
+        raise HTTPException(status_code=404, detail="Estudiante no encontrado")
+    return estudiante
+
+
 @app.get("/estudiante/historial", response_model=StudentProgressResponse)
 def obtener_historial(
-    student_id: str = Query(...),
+    student_id: Optional[str] = Query(None),
+    user: AccountUser = Depends(require_sesion),
     db: Session = Depends(get_db)
 ):
     """
-    Obtiene historial y progreso del estudiante
+    Historial y progreso del estudiante de la sesión. Docente/admin: ?student_id= de cualquiera.
     """
-    estudiante = db.query(StudentProfile).filter(
-        StudentProfile.student_id == student_id
-    ).first()
-    
-    if not estudiante:
-        raise HTTPException(status_code=404, detail="Estudiante no encontrado")
-    
-    # Calcular promedio
+    estudiante = _estudiante_objetivo(student_id, user, db)
+    student_id = estudiante.student_id
+
     promedio = StudentAnalytics.calcular_promedio_desempen(db, student_id)
-    
-    # Últimos intentos
+
     ultimos = db.query(AttemptHistory).filter(
         AttemptHistory.student_id == student_id
     ).order_by(AttemptHistory.fecha.desc()).limit(5).all()
-    
-    # Tendencia
+
     analisis = StudentAnalytics.analizar_tendencia(db, student_id)
     tendencia = analisis["tendencia"]
-    
+
     return StudentProgressResponse(
         student_id=student_id,
         nombre=estudiante.nombre,
@@ -433,33 +559,27 @@ def obtener_historial(
 
 @app.get("/estudiante/estadisticas")
 def obtener_estadisticas(
-    student_id: str = Query(...),
+    student_id: Optional[str] = Query(None),
+    user: AccountUser = Depends(require_sesion),
     db: Session = Depends(get_db)
 ):
     """
-    Estadísticas completas del estudiante
+    Estadísticas completas del estudiante de la sesión. Docente/admin: ?student_id= de cualquiera.
     """
-    estudiante = db.query(StudentProfile).filter(
-        StudentProfile.student_id == student_id
-    ).first()
-    
-    if not estudiante:
-        raise HTTPException(status_code=404, detail="Estudiante no encontrado")
-    
-    # Intentos
+    estudiante = _estudiante_objetivo(student_id, user, db)
+    student_id = estudiante.student_id
+
     intentos = db.query(AttemptHistory).filter(
         AttemptHistory.student_id == student_id
     ).all()
-    
-    # Logros
+
     logros = db.query(Achievement).filter(
         Achievement.student_id == student_id
     ).all()
-    
-    # Análisis
+
     analisis_tendencia = StudentAnalytics.analizar_tendencia(db, student_id)
     patrones = StudentAnalytics.detectar_patrones_error(db, student_id)
-    
+
     return {
         "perfil": StudentProfileResponse.model_validate(estudiante),
         "total_intentos": len(intentos),
@@ -478,6 +598,7 @@ def obtener_estadisticas(
             for i in sorted(intentos, key=lambda x: x.fecha, reverse=True)[:5]
         ]
     }
+
 
 
 # ============ PANEL DOCENTE ============
@@ -511,77 +632,93 @@ def _resumen_individual(db: Session, student_id: str) -> Optional[dict]:
     }
 
 
-def require_integracion(
-    x_role_token: Optional[str] = Header(None), db: Session = Depends(get_db)
-) -> IntegrationToken:
-    """Token de servicio emitido por el admin (BD, no env var) para webhooks server-to-server."""
-    if not x_role_token:
-        raise HTTPException(status_code=401, detail="Invalid or missing integration token")
-    token = auth.validate_integration_token(db, x_role_token)
-    if not token:
-        raise HTTPException(status_code=401, detail="Invalid, expired, or revoked integration token")
-    return token
+
+def _curso_o_error(db: Session, curso_id: int, user: AccountUser) -> Curso:
+    """Curso del docente (el admin accede a cualquiera). 404 si no existe, 403 si es de otro docente."""
+    curso = db.query(Curso).filter(Curso.id == curso_id).first()
+    if not curso:
+        raise HTTPException(status_code=404, detail="El curso no existe")
+    if user.role != "admin" and curso.docente_id != user.id:
+        raise HTTPException(status_code=403, detail="No tienes permiso sobre este curso")
+    return curso
 
 
-def _bearer_token(authorization: Optional[str] = Header(None)) -> str:
-    if not authorization or not authorization.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="Invalid or missing session token")
-    return authorization.split(" ", 1)[1].strip()
+def _filas_estudiantes(db: Session, cuentas: list, fechas: Optional[dict] = None) -> list[dict]:
+    """Datos de estudiantes (cuentas AccountUser): id, nombre, usuario, cédula, correo, intentos y promedio."""
+    from sqlalchemy import func
+
+    ids = [auth.student_id_de_usuario(c.username) for c in cuentas]
+    nombres = {
+        p.student_id: p.nombre
+        for p in db.query(StudentProfile).filter(StudentProfile.student_id.in_(ids)).all()
+    } if ids else {}
+    stats = {
+        sid: (total, promedio)
+        for sid, total, promedio in db.query(
+            AttemptHistory.student_id, func.count(AttemptHistory.id), func.avg(AttemptHistory.puntaje)
+        ).filter(AttemptHistory.student_id.in_(ids)).group_by(AttemptHistory.student_id).all()
+    } if ids else {}
+    filas = []
+    for cuenta, sid in zip(cuentas, ids):
+        fila = {
+            "student_id": sid,
+            "nombre": nombres.get(sid) or cuenta.username,
+            "usuario": cuenta.username,
+            "cedula": cuenta.cedula,
+            "correo": cuenta.correo,
+            "intentos": stats.get(sid, (0, 0))[0],
+            "promedio": round(float(stats.get(sid, (0, 0))[1] or 0), 2),
+        }
+        if fechas is not None:
+            fecha = fechas.get(sid)
+            fila["fecha_matricula"] = fecha.isoformat() if fecha else None
+        filas.append(fila)
+    return filas
 
 
-def require_docente(
-    token: str = Depends(_bearer_token), db: Session = Depends(get_db)
-) -> AccountUser:
-    """Login real por sesión: acepta rol docente o admin."""
-    user = auth.validate_session(db, token)
-    if not user or user.role not in ("docente", "admin"):
-        raise HTTPException(status_code=401, detail="Invalid or expired session")
-    return user
+def _cuentas_de_ids(db: Session, ids: list[str]) -> list:
+    usuarios = [u for u in (auth.usuario_de_student_id(i) for i in ids) if u]
+    if not usuarios:
+        return []
+    return db.query(AccountUser).filter(
+        AccountUser.role == "estudiante", AccountUser.username.in_(usuarios)
+    ).order_by(AccountUser.username).all()
 
 
-def require_admin(
-    token: str = Depends(_bearer_token), db: Session = Depends(get_db)
-) -> AccountUser:
-    """Login real por sesión: exige rol admin (401 sin sesión válida, 403 si no es admin)."""
-    user = auth.validate_session(db, token)
-    if not user:
-        raise HTTPException(status_code=401, detail="Invalid or expired session")
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Admin role required")
-    return user
+@app.get("/docente/estudiantes")
+def listar_estudiantes(
+    curso_id: Optional[int] = Query(None, description="Solo los estudiantes matriculados en este curso"),
+    user: AccountUser = Depends(require_docente), db: Session = Depends(get_db),
+):
+    """Estudiantes con cuenta registrada: id, nombre, usuario, cédula, correo, intentos y promedio."""
+    if curso_id is not None:
+        _curso_o_error(db, curso_id, user)
+        cuentas = _cuentas_de_ids(db, cursos_svc.ids_matriculados(db, curso_id))
+    else:
+        cuentas = db.query(AccountUser).filter(AccountUser.role == "estudiante").order_by(AccountUser.username).all()
+    return _filas_estudiantes(db, cuentas)
 
 
-# ============ AUTENTICACIÓN (docente/admin) ============
 
-@app.post("/auth/login", response_model=LoginResponse)
-def login(request: LoginRequest, db: Session = Depends(get_db)):
-    """Login de docente/admin con usuario y contraseña."""
-    user = auth.login(db, request.username, request.password)
-    if not user:
-        raise HTTPException(status_code=401, detail="Invalid credentials")
-    token = auth.create_session(db, user)
-    return LoginResponse(token=token, role=user.role, username=user.username)
-
-
-@app.post("/auth/logout")
-def logout(token: str = Depends(_bearer_token), db: Session = Depends(get_db)):
-    """Invalida la sesión actual."""
-    auth.invalidate_session(db, token)
-    return {"detail": "logged out"}
+def _ids_objetivo(db: Session, user: AccountUser, student_ids: Optional[str], curso_id: Optional[int]) -> list[str]:
+    """student_id a analizar: los indicados (si hay), acotados a la matrícula del curso (si hay `curso_id`);
+    sin ninguno, todos los perfiles."""
+    ids = [s.strip() for s in student_ids.split(",") if s.strip()] if student_ids else None
+    if curso_id is not None:
+        _curso_o_error(db, curso_id, user)
+        matriculados = cursos_svc.ids_matriculados(db, curso_id)
+        return [i for i in ids if i in matriculados] if ids is not None else matriculados
+    return ids if ids is not None else [e.student_id for e in db.query(StudentProfile).all()]
 
 
-@app.get("/auth/me", response_model=MeResponse)
-def me(user: AccountUser = Depends(require_docente)):
-    """Usuario actual a partir de la sesión (útil para el frontend)."""
-    return MeResponse(username=user.username, role=user.role)
-
-
-@app.get("/docente/resumen-curso", dependencies=[Depends(require_docente)])
+@app.get("/docente/resumen-curso")
 def resumen_curso(
     student_ids: Optional[str] = Query(
         None,
         description="Lista de student_id separados por coma. Si se omite, se usan todos los estudiantes registrados."
     ),
+    curso_id: Optional[int] = Query(None, description="Limita el resumen a los estudiantes matriculados en este curso"),
+    user: AccountUser = Depends(require_docente),
     db: Session = Depends(get_db)
 ):
     """
@@ -589,10 +726,7 @@ def resumen_curso(
     Ejemplo: GET /docente/resumen-curso?student_ids=A01,A02,A03
     Sin parámetro, devuelve a todos los estudiantes que existen en la base de datos.
     """
-    if student_ids:
-        ids = [s.strip() for s in student_ids.split(",") if s.strip()]
-    else:
-        ids = [e.student_id for e in db.query(StudentProfile).all()]
+    ids = _ids_objetivo(db, user, student_ids, curso_id)
 
     resumenes = [r for r in (_resumen_individual(db, sid) for sid in ids) if r is not None]
 
@@ -608,13 +742,15 @@ def resumen_curso(
     }
 
 
-@app.get("/docente/alertas", dependencies=[Depends(require_docente)])
+@app.get("/docente/alertas")
 def alertas_curso(
     student_ids: Optional[str] = Query(
         None,
         description="Lista de student_id separados por coma. Si se omite, se usan todos los estudiantes registrados."
     ),
     umbral_promedio: float = Query(60.0, description="Promedio mínimo antes de generar alerta"),
+    curso_id: Optional[int] = Query(None, description="Limita las alertas a los estudiantes matriculados en este curso"),
+    user: AccountUser = Depends(require_docente),
     db: Session = Depends(get_db)
 ):
     """
@@ -622,10 +758,7 @@ def alertas_curso(
     tendencia "bajando" o promedio por debajo del umbral.
     Ejemplo: GET /docente/alertas?student_ids=A01,A02,A03
     """
-    if student_ids:
-        ids = [s.strip() for s in student_ids.split(",") if s.strip()]
-    else:
-        ids = [e.student_id for e in db.query(StudentProfile).all()]
+    ids = _ids_objetivo(db, user, student_ids, curso_id)
 
     resumenes = [r for r in (_resumen_individual(db, sid) for sid in ids) if r is not None]
 
@@ -644,6 +777,7 @@ def alertas_curso(
         "umbral_promedio": umbral_promedio,
         "estudiantes_en_riesgo": alertas
     }
+
 
 
 # ============ ADMINISTRACIÓN DE CUENTAS DOCENTE/ADMIN ============
@@ -670,8 +804,8 @@ def crear_docente(request: CrearDocenteRequest, db: Session = Depends(get_db)):
 
 @app.get("/admin/docentes", response_model=list[DocenteResponse], dependencies=[Depends(require_admin)])
 def listar_docentes(db: Session = Depends(get_db)):
-    """Admin lista todas las cuentas de docente/admin."""
-    return db.query(AccountUser).all()
+    """Admin lista todas las cuentas de docente/admin (los estudiantes no aparecen acá)."""
+    return db.query(AccountUser).filter(AccountUser.role.in_(["docente", "admin"])).all()
 
 
 @app.patch("/admin/docentes/{user_id}", response_model=DocenteResponse)
@@ -702,7 +836,47 @@ def actualizar_docente(
     return user
 
 
-# ============ TOKENS DE INTEGRACIÓN (ADMIN) ============
+
+# ============ INTEGRACIONES CON PLATAFORMAS (admin; apagadas por defecto) ============
+# Cada plataforma tiene un flag en AppConfig (`integracion_<plataforma>_habilitada`, false por defecto).
+# Un webhook de una plataforma deshabilitada responde 403 ANTES de validar el token (así no se
+# distingue si el token era bueno); luego se exige un token de integración (header X-Role-Token) y,
+# por último, se valida el payload. El estudiante se identifica por `usuario` o `cedula`.
+
+def require_integracion(
+    x_role_token: Optional[str] = Header(None), db: Session = Depends(get_db)
+) -> IntegrationToken:
+    """Token de servicio emitido por el admin (BD, no env var) para webhooks server-to-server."""
+    if not x_role_token:
+        raise HTTPException(status_code=401, detail="Invalid or missing integration token")
+    token = auth.validate_integration_token(db, x_role_token)
+    if not token:
+        raise HTTPException(status_code=401, detail="Invalid, expired, or revoked integration token")
+    return token
+
+
+def _requiere_plataforma(plataforma: str):
+    def dependencia(db: Session = Depends(get_db)) -> None:
+        if not integraciones.esta_habilitada(db, plataforma):
+            nombre = integraciones.PLATAFORMAS[plataforma]["nombre"]
+            raise HTTPException(status_code=403, detail=f"La integración con {nombre} está deshabilitada")
+    return dependencia
+
+
+@app.get("/admin/integraciones", dependencies=[Depends(require_admin)])
+def listar_integraciones(db: Session = Depends(get_db)):
+    """Plataformas soportadas, si están habilitadas, su endpoint y un ejemplo de payload."""
+    return [integraciones.describir(db, p) for p in integraciones.PLATAFORMAS]
+
+
+@app.put("/admin/integraciones/{plataforma}", dependencies=[Depends(require_admin)])
+def actualizar_integracion(plataforma: str, request: IntegracionToggleRequest, db: Session = Depends(get_db)):
+    """Habilita o deshabilita una plataforma."""
+    if plataforma not in integraciones.PLATAFORMAS:
+        raise HTTPException(status_code=404, detail="Plataforma no soportada")
+    integraciones.definir_habilitada(db, plataforma, request.habilitada)
+    return integraciones.describir(db, plataforma)
+
 
 @app.post(
     "/admin/integraciones/tokens",
@@ -736,23 +910,82 @@ def listar_integration_tokens(db: Session = Depends(get_db)):
     return [
         IntegrationTokenResponse(
             id=t.id, label=t.label, creado_en=t.creado_en, expira_en=t.expira_en,
-            revocado=t.revocado, expirado=t.expira_en < ahora,
+            revocado=bool(t.revocado), expirado=t.expira_en < ahora,
         )
         for t in db.query(IntegrationToken).all()
     ]
 
 
-@app.patch(
-    "/admin/integraciones/tokens/{token_id}",
-    dependencies=[Depends(require_admin)],
-)
+@app.patch("/admin/integraciones/tokens/{token_id}", dependencies=[Depends(require_admin)])
 def actualizar_integration_token(
     token_id: int, request: ActualizarIntegrationTokenRequest, db: Session = Depends(get_db)
 ):
-    """Admin revoca un token de integración."""
+    """Admin revoca un token de integración. La revocación es definitiva: para volver a
+    integrar se crea un token nuevo (un token filtrado no debe poder reactivarse)."""
+    if not request.revocado:
+        raise HTTPException(
+            status_code=422,
+            detail="Un token revocado no se puede reactivar; crea uno nuevo.",
+        )
     if not auth.revoke_integration_token(db, token_id):
         raise HTTPException(status_code=404, detail="Token not found")
     return {"detail": "token revocado"}
+
+
+def _intento_desde_webhook(
+    db: Session, plataforma: str, request, score: float, tiempo: Optional[float], errores: Optional[list],
+    materia: Optional[str], tema: Optional[str],
+) -> dict:
+    """Identifica al estudiante (usuario o cédula) y crea el intento por el pipeline común, con
+    `origen = plataforma`. Estudiante desconocido: 422."""
+    cuenta = integraciones.buscar_estudiante(db, request.usuario, request.cedula)
+    if cuenta is None:
+        raise HTTPException(
+            status_code=422, detail="No se encontró ningún estudiante con el usuario o la cédula indicados"
+        )
+    perfil = _perfil_estudiante(db, cuenta)
+    intento = StudentAttemptRequest(
+        student_id=perfil.student_id, nombre=perfil.nombre, puntaje=score, tiempo_respuesta=tiempo,
+        errores=errores, tema=tema or materia or "General", materia=materia or tema,
+        external_event_id=f"{plataforma}:{request.event_id}" if request.event_id else None,
+    )
+    feedback = _procesar_intento_con_idempotencia(intento, db, origen=plataforma)
+    return {
+        **feedback.model_dump(), "plataforma": plataforma, "origen": plataforma,
+        "student_id": perfil.student_id, "usuario": cuenta.username,
+    }
+
+
+@app.post(
+    "/integraciones/kahoot/webhook",
+    dependencies=[Depends(_requiere_plataforma("kahoot")), Depends(require_integracion)],
+)
+def procesar_kahoot_webhook(request: KahootWebhookRequest, db: Session = Depends(get_db)):
+    """Webhook JSON para Kahoot: `{usuario|cedula, score, materia?, tema?, time_spent?, errors?, event_id?}`."""
+    return _intento_desde_webhook(
+        db, "kahoot", request, request.score, request.time_spent, request.errors, request.materia, request.tema
+    )
+
+
+@app.post(
+    "/integraciones/quizizz/webhook",
+    dependencies=[Depends(_requiere_plataforma("quizizz")), Depends(require_integracion)],
+)
+def procesar_quizizz_webhook(request: QuizizzWebhookRequest, db: Session = Depends(get_db)):
+    """Webhook JSON para Quizizz: `{usuario|cedula, score, materia?, tema?, time_spent?, errors?, event_id?}`."""
+    return _intento_desde_webhook(
+        db, "quizizz", request, request.score, request.time_spent, request.errors, request.materia, request.tema
+    )
+
+
+@app.post(
+    "/integraciones/classcraft/resultado",
+    dependencies=[Depends(_requiere_plataforma("classcraft")), Depends(require_integracion)],
+)
+def procesar_classcraft(request: ClasscraftWebhookRequest, db: Session = Depends(get_db)):
+    """Resultado de Classcraft: `{usuario|cedula, score, topic, event_id?}`."""
+    return _intento_desde_webhook(db, "classcraft", request, request.score, None, None, None, request.topic)
+
 
 
 # ============ CONFIG DE IA (ADMIN) ============
@@ -821,88 +1054,382 @@ def actualizar_config_llm(request: LlmConfigUpdateRequest, db: Session = Depends
     return obtener_config_llm(db)
 
 
-# ============ JUEGO EN VIVO (tipo Kahoot propio, con WebSockets) ============
-# Banco de preguntas fijo para esta ola: copia idéntica en estructura de
-# frontend/src/data/preguntasQuiz.js (materia/tema/pregunta/opciones/correcta).
-# No es editable por el docente en esta ola.
 
-PREGUNTAS_JUEGO = [
-    {
-        "materia": "Matemáticas",
-        "tema": "Ecuaciones lineales",
-        "pregunta": "¿Cuál es el valor de x en 2x + 4 = 10?",
-        "opciones": ["x = 2", "x = 3", "x = 4", "x = 6"],
-        "correcta": 1,
-    },
-    {
-        "materia": "Ciencias Naturales",
-        "tema": "Sistema digestivo",
-        "pregunta": "¿Qué órgano produce la bilis para digerir las grasas?",
-        "opciones": ["Hígado", "Riñón", "Páncreas", "Bazo"],
-        "correcta": 0,
-    },
-    {
-        "materia": "Lengua y Literatura",
-        "tema": "Comprensión lectora",
-        "pregunta": "¿Cómo se llama la idea principal que resume el contenido de un texto?",
-        "opciones": ["Tesis", "Rima", "Metáfora", "Prólogo"],
-        "correcta": 0,
-    },
-    {
-        "materia": "Programación",
-        "tema": "Estructuras de control",
-        "pregunta": "¿Qué palabra clave de JavaScript repite un bloque mientras se cumple una condición?",
-        "opciones": ["if", "while", "switch", "catch"],
-        "correcta": 1,
-    },
-    {
-        "materia": "Base de Datos",
-        "tema": "SQL JOIN",
-        "pregunta": "¿Qué cláusula SQL combina filas de dos tablas según una condición en común?",
-        "opciones": ["WHERE", "JOIN", "GROUP BY", "ORDER BY"],
-        "correcta": 1,
-    },
-    {
-        "materia": "Matemáticas",
-        "tema": "Razonamiento lógico",
-        "pregunta": "Si todos los perros ladran y Rex es un perro, ¿qué se puede concluir?",
-        "opciones": ["Rex ladra", "Rex maúlla", "Rex vuela", "No se puede saber"],
-        "correcta": 0,
-    },
-]
+# ============ CURSOS Y MATRÍCULAS ============
+
+def _resolver_docente(db: Session, docente_id: int) -> AccountUser:
+    """Cuenta a la que se asigna un curso: debe existir, estar activa y ser docente (o admin)."""
+    u = db.query(AccountUser).filter(AccountUser.id == docente_id).first()
+    if not u or u.role not in ("docente", "admin") or not u.activo:
+        raise HTTPException(status_code=422, detail="El usuario indicado no es un docente")
+    return u
+
+
+def _curso_serializado(db: Session, curso: Curso) -> dict:
+    return cursos_svc.serializar(db, [curso])[0]
+
+
+@app.get("/docente/cursos")
+def listar_cursos(
+    incluir_archivados: bool = Query(True),
+    user: AccountUser = Depends(require_docente), db: Session = Depends(get_db),
+):
+    """Cursos propios (el admin ve todos). Los archivados llevan `activo: false`."""
+    q = db.query(Curso)
+    if user.role != "admin":
+        q = q.filter(Curso.docente_id == user.id)
+    if not incluir_archivados:
+        q = q.filter(Curso.activo.is_(True))
+    return cursos_svc.serializar(db, q.order_by(Curso.activo.desc(), Curso.creado_en.desc(), Curso.id.desc()).all())
+
+
+@app.post("/docente/cursos", status_code=201)
+def crear_curso(request: CursoIn, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)):
+    """Crea un curso con un código de inscripción nuevo. Solo el admin puede indicar `docente_id`
+    (si no, el curso queda a nombre de quien lo crea)."""
+    error = cursos_svc.validar_datos(request.nombre, request.paralelo, request.periodo)
+    if error:
+        raise HTTPException(status_code=422, detail=error)
+    docente_id = user.id
+    if request.docente_id is not None and request.docente_id != user.id:
+        if user.role != "admin":
+            raise HTTPException(status_code=403, detail="Solo un admin puede asignar el curso a otro docente")
+        docente_id = _resolver_docente(db, request.docente_id).id
+    curso = Curso(
+        nombre=request.nombre.strip(), paralelo=cursos_svc.limpiar(request.paralelo),
+        periodo=cursos_svc.limpiar(request.periodo), docente_id=docente_id, activo=True,
+        codigo_inscripcion=cursos_svc.generar_codigo_unico(db),
+    )
+    db.add(curso)
+    db.commit()
+    db.refresh(curso)
+    return _curso_serializado(db, curso)
+
+
+@app.get("/docente/cursos/{curso_id}")
+def obtener_curso(curso_id: int, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)):
+    return _curso_serializado(db, _curso_o_error(db, curso_id, user))
+
+
+@app.put("/docente/cursos/{curso_id}")
+def actualizar_curso(
+    curso_id: int, request: CursoIn, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)
+):
+    """Actualiza nombre/paralelo/período (los campos omitidos no cambian). El admin puede reasignar `docente_id`."""
+    curso = _curso_o_error(db, curso_id, user)
+    campos = request.model_fields_set
+    nombre = request.nombre if "nombre" in campos and request.nombre is not None else curso.nombre
+    paralelo = request.paralelo if "paralelo" in campos else curso.paralelo
+    periodo = request.periodo if "periodo" in campos else curso.periodo
+    error = cursos_svc.validar_datos(nombre, paralelo, periodo)
+    if error:
+        raise HTTPException(status_code=422, detail=error)
+    if "docente_id" in campos and request.docente_id != curso.docente_id:
+        if user.role != "admin":
+            raise HTTPException(status_code=403, detail="Solo un admin puede cambiar el docente del curso")
+        curso.docente_id = _resolver_docente(db, request.docente_id).id if request.docente_id is not None else None
+    curso.nombre, curso.paralelo, curso.periodo = nombre.strip(), cursos_svc.limpiar(paralelo), cursos_svc.limpiar(periodo)
+    db.commit()
+    db.refresh(curso)
+    return _curso_serializado(db, curso)
+
+
+@app.delete("/docente/cursos/{curso_id}")
+def archivar_curso(curso_id: int, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)):
+    """Archiva el curso (`activo = false`): no se borra nada, pero ya no admite matrículas ni partidas nuevas."""
+    curso = _curso_o_error(db, curso_id, user)
+    curso.activo = False
+    db.commit()
+    return {"detail": "Curso archivado"}
+
+
+@app.post("/docente/cursos/{curso_id}/regenerar-codigo")
+def regenerar_codigo_curso(curso_id: int, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)):
+    """Cambia el código de inscripción (el anterior deja de funcionar; los matriculados siguen igual)."""
+    curso = _curso_o_error(db, curso_id, user)
+    curso.codigo_inscripcion = cursos_svc.generar_codigo_unico(db)
+    db.commit()
+    db.refresh(curso)
+    return _curso_serializado(db, curso)
+
+
+@app.get("/docente/cursos/{curso_id}/estudiantes")
+def estudiantes_del_curso(curso_id: int, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)):
+    """Estudiantes matriculados: nombre, usuario, cédula, correo, intentos, promedio y fecha de matrícula."""
+    _curso_o_error(db, curso_id, user)
+    fechas = {m.student_id: m.fecha for m in db.query(Matricula).filter(Matricula.curso_id == curso_id).all()}
+    return _filas_estudiantes(db, _cuentas_de_ids(db, list(fechas)), fechas)
+
+
+@app.delete("/docente/cursos/{curso_id}/estudiantes/{student_id}")
+def desmatricular_estudiante(
+    curso_id: int, student_id: str, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)
+):
+    """Quita la matrícula (la cuenta y su progreso no se tocan)."""
+    _curso_o_error(db, curso_id, user)
+    m = db.query(Matricula).filter(Matricula.curso_id == curso_id, Matricula.student_id == student_id).first()
+    if not m:
+        raise HTTPException(status_code=404, detail="El estudiante no está matriculado en este curso")
+    db.delete(m)
+    db.commit()
+    return {"detail": "Estudiante desmatriculado"}
+
+
+@app.get("/docente/cursos/{curso_id}/estudiantes/plantilla")
+def plantilla_estudiantes(curso_id: int, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)):
+    """Plantilla .xlsx (hojas «Estudiantes» e «Instrucciones») para la carga masiva de estudiantes."""
+    _curso_o_error(db, curso_id, user)
+    return Response(
+        content=estudiantes_carga.construir_plantilla(), media_type=estudiantes_carga.XLSX_MIME,
+        headers={"Content-Disposition": 'attachment; filename="plantilla_estudiantes.xlsx"'},
+    )
+
+
+@app.post("/docente/cursos/{curso_id}/estudiantes/carga")
+def carga_estudiantes(
+    curso_id: int, archivo: UploadFile = File(...),
+    user: AccountUser = Depends(require_docente), db: Session = Depends(get_db),
+):
+    """Carga masiva de estudiantes (.xlsx o .csv). Valida cada fila: las válidas se procesan y las demás se
+    reportan en `errores` (fila = número de fila del archivo). Los estudiantes nuevos reciben cuenta y contraseña
+    temporal; las credenciales se bajan UNA vez con `credenciales_id` (GET /docente/cargas-estudiantes/{id}/credenciales)."""
+    curso = _curso_o_error(db, curso_id, user)
+    if not curso.activo:
+        raise HTTPException(status_code=409, detail="El curso está archivado")
+    contenido = archivo.file.read(estudiantes_carga.MAX_BYTES + 1)
+    try:
+        filas = estudiantes_carga.leer_filas(archivo.filename or "", contenido)
+        reporte = estudiantes_carga.procesar(db, curso, filas)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    credenciales = reporte.pop("_credenciales")
+    reporte["credenciales_id"] = estudiantes_carga.guardar_credenciales(user.id, credenciales) if credenciales else None
+    return reporte
+
+
+@app.get("/docente/cargas-estudiantes/{credenciales_id}/credenciales")
+def descargar_credenciales(credenciales_id: str, user: AccountUser = Depends(require_docente)):
+    """Credenciales temporales de una carga, en .xlsx. Se entregan una sola vez, vencen a los 30 minutos
+    y solo las puede bajar quien hizo la carga."""
+    filas = estudiantes_carga.tomar_credenciales(credenciales_id, user.id)
+    if filas is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Las credenciales ya no están disponibles (se descargan una sola vez y vencen a los 30 minutos)",
+        )
+    return Response(
+        content=estudiantes_carga.construir_credenciales(filas), media_type=estudiantes_carga.XLSX_MIME,
+        headers={"Content-Disposition": 'attachment; filename="credenciales_estudiantes.xlsx"'},
+    )
+
+
+@app.post("/estudiante/cursos/unirse")
+def unirse_a_curso(
+    request: UnirseCursoRequest, user: AccountUser = Depends(require_estudiante), db: Session = Depends(get_db)
+):
+    """Matricula al estudiante con el código del curso (sin distinguir mayúsculas). Idempotente."""
+    curso = cursos_svc.buscar_por_codigo(db, request.codigo)
+    if curso is None:
+        raise HTTPException(status_code=404, detail="El código de curso no es válido")
+    if not curso.activo:
+        raise HTTPException(status_code=409, detail="Este curso ya no está activo")
+    nuevo = cursos_svc.matricular(db, curso.id, auth.student_id_de_usuario(user.username))
+    docente = _username_docente(db, curso.docente_id)
+    return {"curso": {**cursos_svc.resumen(curso), "periodo": curso.periodo, "docente": docente}, "ya_matriculado": not nuevo}
+
+
+@app.get("/estudiante/cursos")
+def mis_cursos(user: AccountUser = Depends(require_estudiante), db: Session = Depends(get_db)):
+    """Cursos en los que está matriculado el estudiante de la sesión."""
+    filas = db.query(Curso, Matricula.fecha).join(Matricula, Matricula.curso_id == Curso.id).filter(
+        Matricula.student_id == auth.student_id_de_usuario(user.username)
+    ).order_by(Matricula.fecha.desc()).all()
+    docentes = {u.id: u.username for u in db.query(AccountUser).filter(
+        AccountUser.id.in_({c.docente_id for c, _ in filas if c.docente_id})).all()} if filas else {}
+    return [
+        {**cursos_svc.resumen(c), "periodo": c.periodo, "activo": bool(c.activo),
+         "docente": docentes.get(c.docente_id), "fecha_matricula": fecha.isoformat() if fecha else None}
+        for c, fecha in filas
+    ]
+
+
+
+# ============ CUESTIONARIOS (docente/admin) ============
+
+def _puede_ver_cuestionario(user: AccountUser, c: Cuestionario) -> bool:
+    return user.role == "admin" or bool(c.es_ejemplo) or c.docente_id == user.id
+
+
+def _cuestionario_o_error(db: Session, cuestionario_id: int, user: AccountUser, *, editar: bool) -> Cuestionario:
+    c = db.query(Cuestionario).filter(Cuestionario.id == cuestionario_id).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="El cuestionario no existe")
+    if editar:
+        if c.es_ejemplo:
+            raise HTTPException(status_code=403, detail="El cuestionario de ejemplo es de solo lectura; duplícalo para editarlo")
+        if user.role != "admin" and c.docente_id != user.id:
+            raise HTTPException(status_code=403, detail="Solo el autor del cuestionario puede modificarlo")
+    elif not _puede_ver_cuestionario(user, c):
+        raise HTTPException(status_code=403, detail="No tienes permiso para ver este cuestionario")
+    return c
+
+
+def _validar_o_422(datos: CuestionarioIn) -> tuple[dict, list[dict]]:
+    try:
+        return cuestionarios.validar_cuestionario(datos)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+def _username_docente(db: Session, docente_id: Optional[int]) -> Optional[str]:
+    if docente_id is None:
+        return None
+    u = db.query(AccountUser).filter(AccountUser.id == docente_id).first()
+    return u.username if u else None
+
+
+@app.get("/docente/cuestionarios")
+def listar_cuestionarios(user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)):
+    """Cuestionarios propios + los de ejemplo del sistema (el admin ve todos)."""
+    q = db.query(Cuestionario)
+    if user.role != "admin":
+        q = q.filter((Cuestionario.docente_id == user.id) | (Cuestionario.es_ejemplo.is_(True)))
+    lista = q.order_by(Cuestionario.es_ejemplo.desc(), Cuestionario.actualizado_en.desc()).all()
+    usernames = {u.id: u.username for u in db.query(AccountUser).filter(
+        AccountUser.id.in_({c.docente_id for c in lista if c.docente_id})
+    ).all()} if lista else {}
+    return [cuestionarios.serializar(c, usernames.get(c.docente_id), detalle=False) for c in lista]
+
+
+@app.post("/docente/cuestionarios", status_code=201)
+def crear_cuestionario(
+    request: CuestionarioIn, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)
+):
+    campos, preguntas = _validar_o_422(request)
+    c = Cuestionario(docente_id=user.id, es_ejemplo=False, **campos)
+    cuestionarios.reemplazar_preguntas(c, preguntas)
+    db.add(c)
+    db.commit()
+    db.refresh(c)
+    return cuestionarios.serializar(c, user.username, detalle=True)
+
+
+@app.get("/docente/cuestionarios/{cuestionario_id}")
+def obtener_cuestionario(
+    cuestionario_id: int, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)
+):
+    c = _cuestionario_o_error(db, cuestionario_id, user, editar=False)
+    return cuestionarios.serializar(c, _username_docente(db, c.docente_id), detalle=True)
+
+
+@app.put("/docente/cuestionarios/{cuestionario_id}")
+def actualizar_cuestionario(
+    cuestionario_id: int, request: CuestionarioIn,
+    user: AccountUser = Depends(require_docente), db: Session = Depends(get_db),
+):
+    """Reemplaza los datos y la lista COMPLETA de preguntas. Las partidas ya creadas no cambian
+    (guardan su propia copia de las preguntas)."""
+    c = _cuestionario_o_error(db, cuestionario_id, user, editar=True)
+    campos, preguntas = _validar_o_422(request)
+    for nombre, valor in campos.items():
+        setattr(c, nombre, valor)
+    cuestionarios.reemplazar_preguntas(c, preguntas)
+    c.actualizado_en = datetime.utcnow()
+    db.commit()
+    db.refresh(c)
+    return cuestionarios.serializar(c, _username_docente(db, c.docente_id), detalle=True)
+
+
+@app.delete("/docente/cuestionarios/{cuestionario_id}")
+def borrar_cuestionario(
+    cuestionario_id: int, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)
+):
+    c = _cuestionario_o_error(db, cuestionario_id, user, editar=True)
+    db.delete(c)
+    db.commit()
+    return {"detail": "Cuestionario eliminado"}
+
+
+@app.post("/docente/cuestionarios/{cuestionario_id}/duplicar", status_code=201)
+def duplicar_cuestionario(
+    cuestionario_id: int, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)
+):
+    """Copia (propia de quien llama) de un cuestionario visible, con título 'Copia de …'."""
+    original = _cuestionario_o_error(db, cuestionario_id, user, editar=False)
+    copia = Cuestionario(
+        titulo=f"Copia de {original.titulo}"[:cuestionarios.MAX_TITULO],
+        descripcion=original.descripcion, materia=original.materia,
+        docente_id=user.id, es_ejemplo=False,
+    )
+    cuestionarios.reemplazar_preguntas(copia, cuestionarios.snapshot_preguntas(original))
+    db.add(copia)
+    db.commit()
+    db.refresh(copia)
+    return cuestionarios.serializar(copia, user.username, detalle=True)
+
+
+
+# ============ JUEGO EN VIVO (tipo Kahoot propio, con WebSockets) ============
+# Las preguntas salen de un cuestionario del docente; al crear la partida se congela una
+# copia (GameSession.preguntas_json) para que editar el cuestionario no altere partidas pasadas.
+
+# Segundos por pregunta por defecto, y gracia del host antes de terminar una partida sin host.
+TIEMPO_PREGUNTA_DEFECTO = 20
+HOST_GRACIA_SEGUNDOS = 120
+
+_ESTADO_PUBLICO = {"lobby": "esperando", "jugando": "en_curso", "terminado": "terminado"}
 
 
 class JugadorConectado:
-    """Estado efímero de un jugador dentro de una sala (no se persiste)."""
+    """Estado de un jugador dentro de una sala (en memoria hasta que la partida termina y se
+    persiste). Sobrevive a una desconexión (`conectado=False`) para poder reconectarse con
+    `token` y para que sus resultados se persistan al terminar la partida."""
 
     def __init__(self, websocket: WebSocket, apodo: str, student_id: Optional[str]):
         self.websocket = websocket
         self.apodo = apodo
-        self.student_id = student_id  # solo si se identificó y pasó la verificación de device key
+        self.student_id = student_id  # None = invitado; si no, cuenta de estudiante verificada
+        self.token = secrets.token_urlsafe(16)  # credencial de reconexión (se manda en "bienvenida")
+        self.conectado = True
         self.puntaje_acumulado = 0
         self.aciertos = 0
-        self.respondidas = 0
         self.respondio_actual = False
+        self.respuestas: list[dict] = []  # {pregunta_index, opcion_index, correcta, tiempo_ms}
+        self.unido_en = datetime.utcnow()
         # Cola de salida propia: cualquier otra tarea que quiera mandarle algo
         # a ESTE jugador encola acá en vez de escribir directo en su WebSocket.
         self.cola: "asyncio.Queue[object]" = asyncio.Queue()
         # Event loop dueño de esta conexión. En producción (un solo worker
         # uvicorn) todas las conexiones comparten el mismo loop, pero
-        # `TestClient.websocket_connect()` corre cada conexión en su PROPIO
-        # hilo con su PROPIO event loop: sin esto, `cola.put_nowait(...)`
+        # `TestClient.websocket_connect()` sin `with` corre cada conexión en su
+        # PROPIO hilo con su PROPIO event loop: sin esto, `cola.put_nowait(...)`
         # llamado desde la tarea de otra conexión no despierta a quien está
         # esperando `cola.get()` en el loop original (son loops distintos).
         self.loop = asyncio.get_event_loop()
 
+    @property
+    def es_invitado(self) -> bool:
+        return self.student_id is None
+
 
 class SalaEnVivo:
-    """Estado efímero de una sala completa: jugadores conectados y socket del host."""
+    """Estado de una sala completa: jugadores (conectados o no) y socket del host."""
 
-    def __init__(self):
+    def __init__(
+        self, preguntas: list, tiempo_por_pregunta: int = TIEMPO_PREGUNTA_DEFECTO,
+        permitir_invitados: bool = False, titulo: Optional[str] = None, materia: Optional[str] = None,
+    ):
+        self.preguntas = preguntas  # snapshot: [{enunciado, opciones, correcta_index, tema}]
+        self.permitir_invitados = permitir_invitados
+        self.titulo = titulo
+        self.materia = materia
         self.host_ws: Optional[WebSocket] = None
         self.host_cola: Optional["asyncio.Queue[object]"] = None
         self.host_loop: Optional[asyncio.AbstractEventLoop] = None
         self.jugadores: list[JugadorConectado] = []
+        self.tiempo_por_pregunta = tiempo_por_pregunta
         # Espejo en memoria de `GameSession.estado`/`pregunta_actual_index`.
         # Cada conexión de jugador abre su PROPIA sesión de BD corta al
         # unirse (ver `_abrir_sesion_db`); un `GameSession` leído por esa
@@ -912,10 +1439,14 @@ class SalaEnVivo:
         # para decidir si una respuesta de un jugador es válida ahora mismo.
         self.estado = "lobby"
         self.pregunta_actual_index = 0
-        # True si ya se mandó el ranking de cierre de la pregunta actual (todos
-        # respondieron) — evita que `_manejar_siguiente_pregunta` lo mande DE
-        # NUEVO cuando el host fuerza el avance después de que ya se cerró sola.
+        self.preguntas_lanzadas = 0  # cuántas preguntas se llegaron a abrir (denominador del puntaje)
+        # True si la pregunta actual ya se cerró (todos respondieron, venció el
+        # tiempo o el host forzó el avance). Garantiza que el ranking de cierre
+        # se emita UNA sola vez por pregunta, y que las respuestas tardías se ignoren.
         self.ranking_cerrado_actual = False
+        self.pregunta_inicio = 0.0  # time.monotonic() del último envío de pregunta
+        self.timer_task: Optional["asyncio.Future"] = None  # vencimiento de la pregunta abierta
+        self.gracia_task: Optional["asyncio.Future"] = None  # gracia por host desconectado
 
 
 # ponytail: estado en memoria de un solo proceso, no sirve para múltiples
@@ -941,15 +1472,25 @@ def _abrir_sesion_db() -> Session:
     return next(proveedor())
 
 
+def _obtener_sala(pin: str, sesion: GameSession) -> SalaEnVivo:
+    """Sala en memoria del PIN; si no está (reinicio del proceso), se reconstruye desde el snapshot."""
+    sala = _juegos_en_memoria.get(pin)
+    if sala is None:
+        sala = SalaEnVivo(
+            json.loads(sesion.preguntas_json or "[]"),
+            sesion.tiempo_por_pregunta or TIEMPO_PREGUNTA_DEFECTO,
+            bool(sesion.permitir_invitados), sesion.titulo, sesion.materia,
+        )
+        _juegos_en_memoria[pin] = sala
+    return sala
+
+
 def _generar_pin_unico(db: Session) -> str:
-    """PIN de 6 dígitos que no colisione con una sala activa (lobby/jugando).
-    Un PIN de una sala ya `terminada` se puede reutilizar."""
+    """PIN de 6 dígitos que no exista todavía: el PIN es la clave de GameSession y su
+    historial (ranking, respuestas) se conserva, así que nunca se reutiliza."""
     for _ in range(100):
         candidato = f"{random.randint(0, 999999):06d}"
-        colisiona = db.query(GameSession).filter(
-            GameSession.id == candidato, GameSession.estado.in_(["lobby", "jugando"])
-        ).first()
-        if not colisiona:
+        if not db.query(GameSession).filter(GameSession.id == candidato).first():
             return candidato
     raise HTTPException(status_code=500, detail="No se pudo generar un PIN único")
 
@@ -965,6 +1506,18 @@ def _validar_apodo(db: Session, apodo: str) -> Optional[str]:
         if fila.palabra in apodo_lower:
             return "El apodo contiene una palabra no permitida"
     return None
+
+
+
+async def _rechazar_ws(websocket: WebSocket, mensaje: str) -> None:
+    """Acepta el socket, manda un error legible y cierra con 1008 (así el cliente
+    puede mostrar el motivo en vez de ver solo un cierre mudo)."""
+    try:
+        await websocket.accept()
+        await websocket.send_json({"tipo": "error", "mensaje": mensaje})
+        await websocket.close(code=1008)
+    except Exception:
+        pass
 
 
 async def _bucle_conexion(websocket: WebSocket, cola: "asyncio.Queue[object]", manejar_mensaje) -> None:
@@ -1011,22 +1564,28 @@ async def _bucle_conexion(websocket: WebSocket, cola: "asyncio.Queue[object]", m
             pass
 
 
+def _encolar(loop: asyncio.AbstractEventLoop, cola: "asyncio.Queue[object]", payload: object) -> None:
+    """`put_nowait` en el loop DUEÑO de la cola (`call_soon_threadsafe`): llamado
+    directo desde el loop de OTRA conexión no despierta de forma confiable a quien
+    espera `cola.get()` en un loop distinto (ver `JugadorConectado.loop`)."""
+    try:
+        loop.call_soon_threadsafe(cola.put_nowait, payload)
+    except RuntimeError:
+        pass  # loop ya cerrado: esa conexión murió
+
+
 def _broadcast_jugadores(sala: SalaEnVivo, payload: dict) -> None:
-    """Encola `payload` para cada jugador conectado, en el event loop DUEÑO
-    de cada conexión (`call_soon_threadsafe`): `asyncio.Queue.put_nowait`
-    llamado directo desde el loop de OTRA conexión no despierta de forma
-    confiable a quien espera `cola.get()` en un loop distinto (ver
-    `JugadorConectado.loop`)."""
+    """Encola `payload` para cada jugador CONECTADO."""
     for jugador in list(sala.jugadores):
-        jugador.loop.call_soon_threadsafe(jugador.cola.put_nowait, payload)
+        if jugador.conectado:
+            _encolar(jugador.loop, jugador.cola, payload)
 
 
 def _notificar_host(sala: SalaEnVivo, payload: dict) -> None:
     """Encola `payload` para el host, desde la tarea de un jugador (o
-    cualquier otra que no sea la propia tarea del host). Misma razón que en
-    `_broadcast_jugadores` para usar `call_soon_threadsafe`."""
+    cualquier otra que no sea la propia tarea del host)."""
     if sala.host_cola is not None and sala.host_loop is not None:
-        sala.host_loop.call_soon_threadsafe(sala.host_cola.put_nowait, payload)
+        _encolar(sala.host_loop, sala.host_cola, payload)
 
 
 async def _enviar_host_directo(host_ws: Optional[WebSocket], payload: dict) -> None:
@@ -1040,64 +1599,211 @@ async def _enviar_host_directo(host_ws: Optional[WebSocket], payload: dict) -> N
         pass
 
 
-async def _broadcast_todos_desde_host(sala: SalaEnVivo, host_ws: WebSocket, payload: dict) -> None:
-    """Para usar SOLO desde la propia tarea del host (reaccionando a un
-    comando suyo): a los jugadores se les encola, a sí mismo se manda directo."""
-    _broadcast_jugadores(sala, payload)
-    await _enviar_host_directo(host_ws, payload)
+def _cancelar_tarea(tarea: Optional["asyncio.Future"]) -> None:
+    """Cancela una tarea (posiblemente de otro loop) sin cancelarse a sí misma."""
+    if tarea is None or tarea.done():
+        return
+    try:
+        if tarea is asyncio.current_task():
+            return
+    except RuntimeError:
+        pass
+    try:
+        tarea.get_loop().call_soon_threadsafe(tarea.cancel)
+    except RuntimeError:
+        pass
 
 
-def _ranking_payload(sala: SalaEnVivo, terminada: bool = False) -> dict:
+
+def _ranking_lista(sala: SalaEnVivo) -> list:
     ordenados = sorted(sala.jugadores, key=lambda j: j.puntaje_acumulado, reverse=True)
-    return {
+    return [{"apodo": j.apodo, "puntaje": j.puntaje_acumulado} for j in ordenados]
+
+
+def _ranking_payload(
+    sala: SalaEnVivo, terminada: bool = False, pregunta_index: Optional[int] = None,
+    resultados_guardados: Optional[int] = None,
+) -> dict:
+    payload = {
         "tipo": "ranking",
-        "jugadores": [{"apodo": j.apodo, "puntaje": j.puntaje_acumulado} for j in ordenados],
+        "jugadores": _ranking_lista(sala),
         # Campo propio (no pedido explícitamente en el brief) para que el frontend
         # distinga el ranking de fin de partida del ranking de fin de pregunta.
         "terminada": terminada,
     }
+    if pregunta_index is not None:
+        # Solo en el cierre de pregunta: revela la correcta recién ahora.
+        payload["pregunta_index"] = pregunta_index
+        payload["correcta_index"] = sala.preguntas[pregunta_index]["correcta_index"]
+    if resultados_guardados is not None:
+        # Solo en el ranking final: cuántos intentos reales se cargaron a los estudiantes identificados.
+        payload["resultados_guardados"] = resultados_guardados
+    return payload
 
 
-def _pregunta_payload(index: int) -> dict:
-    p = PREGUNTAS_JUEGO[index]
+def _pregunta_payload(sala: SalaEnVivo, index: int) -> dict:
+    p = sala.preguntas[index]
     return {
         "tipo": "pregunta",
         "index": index,
-        "total": len(PREGUNTAS_JUEGO),
-        "pregunta": p["pregunta"],
+        "total": len(sala.preguntas),
+        "pregunta": p["enunciado"],
         "opciones": p["opciones"],
+        "tiempo_limite": sala.tiempo_por_pregunta,
         # SIN "correcta": nunca se le manda al jugador antes de que conteste.
     }
 
 
-async def _terminar_partida(db: Session, pin: str, sesion: GameSession, sala: SalaEnVivo, host_ws: WebSocket) -> None:
-    """Persiste el resultado real de cada jugador identificado conectado (vía
-    `_procesar_intento`, reutilizado tal cual), marca la sala como terminada
-    y avisa a todos. Llamar SOLO desde la propia tarea del host."""
-    for jugador in list(sala.jugadores):
-        if jugador.student_id and jugador.respondidas > 0:
-            # Criterio de diseño: el denominador es la cantidad de preguntas que ESTE
-            # jugador efectivamente respondió en esta partida (no el banco completo),
-            # para no penalizar a quien se unió tarde o a quien el host cortó antes.
-            puntaje = (jugador.aciertos / jugador.respondidas) * 100
-            intento = StudentAttemptRequest(
-                student_id=jugador.student_id,
-                puntaje=puntaje,
-                tema="Juego en vivo",
-            )
-            _procesar_intento(intento, db)
+def _jugadores_lista(sala: SalaEnVivo) -> list:
+    return [{"apodo": j.apodo, "conectado": j.conectado} for j in sala.jugadores]
 
+
+def _estado_payload(sala: SalaEnVivo, jugador: Optional[JugadorConectado] = None, para_host: bool = False) -> dict:
+    """Foto del estado para (re)sincronizar a quien se une o reconecta. `pregunta`
+    solo viene si hay una pregunta todavía abierta; incluye `tiempo_restante`."""
+    pregunta = None
+    if sala.estado == "jugando" and not sala.ranking_cerrado_actual:
+        pregunta = _pregunta_payload(sala, sala.pregunta_actual_index)
+        restante = sala.tiempo_por_pregunta - (time.monotonic() - sala.pregunta_inicio)
+        pregunta["tiempo_restante"] = max(0, round(restante, 1))
+        if jugador is not None:
+            pregunta["ya_respondio"] = jugador.respondio_actual
+    payload = {
+        "tipo": "estado",
+        "estado": _ESTADO_PUBLICO.get(sala.estado, sala.estado),
+        "pregunta": pregunta,
+        "ranking": _ranking_lista(sala),
+    }
+    if para_host:
+        payload["jugadores"] = _jugadores_lista(sala)
+    return payload
+
+
+
+async def _cerrar_pregunta(sala: SalaEnVivo, host_ws: Optional[WebSocket] = None) -> bool:
+    """ÚNICO camino que emite el ranking de cierre de pregunta (con la correcta):
+    todos respondieron, venció el tiempo, o el host forzó el avance. Idempotente por
+    pregunta (`ranking_cerrado_actual`). `host_ws` solo si quien llama es la tarea del
+    host (envío directo, conserva el orden); si no, se encola al host."""
+    if sala.estado != "jugando" or sala.ranking_cerrado_actual:
+        return False
+    sala.ranking_cerrado_actual = True  # sin awaits antes: evita doble emisión
+    _cancelar_tarea(sala.timer_task)
+    sala.timer_task = None
+    payload = _ranking_payload(sala, pregunta_index=sala.pregunta_actual_index)
+    _broadcast_jugadores(sala, payload)
+    if host_ws is not None:
+        await _enviar_host_directo(host_ws, payload)
+    else:
+        _notificar_host(sala, payload)
+    return True
+
+
+async def _cerrar_si_todos_respondieron(sala: SalaEnVivo) -> None:
+    conectados = [j for j in sala.jugadores if j.conectado]
+    if conectados and all(j.respondio_actual for j in conectados):
+        await _cerrar_pregunta(sala)
+
+
+async def _vencimiento_pregunta(sala: SalaEnVivo, index: int, segundos: float) -> None:
+    try:
+        await asyncio.sleep(segundos)
+    except asyncio.CancelledError:
+        return
+    if sala.pregunta_actual_index == index:
+        await _cerrar_pregunta(sala)
+
+
+
+def _guardar_intento_juego(db: Session, pin: str, sala: SalaEnVivo, jugador: JugadorConectado, total: int) -> None:
+    """Carga automática del resultado de un jugador identificado por el MISMO pipeline que usa
+    la carga masiva de Excel (puntos, racha, insignias, analítica). Idempotente por PIN+estudiante."""
+    puntaje = round(100 * jugador.aciertos / total)
+    por_pregunta = {r["pregunta_index"]: r for r in jugador.respuestas}
+    errores: list[str] = []
+    for index in range(total):
+        respuesta = por_pregunta.get(index)
+        if respuesta is None or not respuesta["correcta"]:
+            pregunta = sala.preguntas[index]
+            etiqueta = pregunta.get("tema") or pregunta["enunciado"][:60]
+            if etiqueta not in errores:
+                errores.append(etiqueta)
+    tiempos = [r["tiempo_ms"] for r in jugador.respuestas if r["tiempo_ms"] is not None]
+    tema = sala.materia or sala.titulo or "Juego en vivo"
+    intento = StudentAttemptRequest(
+        student_id=jugador.student_id,
+        puntaje=puntaje,
+        tiempo_respuesta=round(sum(tiempos) / len(tiempos) / 1000, 2) if tiempos else None,
+        errores=errores or None,
+        tema=tema,
+        materia=tema,
+        external_event_id=f"juego:{pin}:{jugador.student_id}",
+    )
+    _procesar_intento_con_idempotencia(intento, db, origen="juego_en_vivo")
+
+
+async def _terminar_partida(
+    db: Session, pin: str, sesion: GameSession, sala: SalaEnVivo, host_ws: Optional[WebSocket]
+) -> None:
+    """Persiste la participación y las respuestas de TODOS los jugadores (conectados o no,
+    identificados o invitados), carga un intento real por cada estudiante identificado,
+    marca la sala como terminada y avisa a todos los conectados. Llamar desde la tarea del
+    host (con `host_ws`) o desde la gracia por host caído (`host_ws=None`). Idempotente."""
+    if sala.estado == "terminado":
+        return
+    sala.estado = "terminado"  # primero: corta respuestas y cierres concurrentes
+    _cancelar_tarea(sala.timer_task)
+    _cancelar_tarea(sala.gracia_task)
+    sala.timer_task = sala.gracia_task = None
+
+    total = sala.preguntas_lanzadas
+    jugadores = list(sala.jugadores)
+    for jugador in jugadores:
+        posicion = 1 + sum(1 for otro in jugadores if otro.puntaje_acumulado > jugador.puntaje_acumulado)
+        participacion = ParticipacionJuego(
+            pin=pin, student_id=jugador.student_id, apodo=jugador.apodo, es_invitado=jugador.es_invitado,
+            puntaje=jugador.puntaje_acumulado, aciertos=jugador.aciertos, total_preguntas=total,
+            posicion=posicion, unido_en=jugador.unido_en,
+        )
+        db.add(participacion)
+        db.flush()
+        for r in jugador.respuestas:
+            db.add(RespuestaJuego(
+                participacion_id=participacion.id, pregunta_index=r["pregunta_index"],
+                opcion_index=r["opcion_index"], correcta=r["correcta"], tiempo_respuesta_ms=r["tiempo_ms"],
+            ))
+    db.commit()  # el historial queda guardado aunque falle la carga de algún intento
+
+    resultados_guardados = 0
+    if total > 0:
+        for jugador in jugadores:
+            if jugador.es_invitado:
+                continue  # invitados: sin intentos
+            try:
+                _guardar_intento_juego(db, pin, sala, jugador, total)
+                resultados_guardados += 1
+            except Exception:
+                db.rollback()
+                logger.exception("No se pudo guardar el intento de %s en la partida %s", jugador.student_id, pin)
+
+    sesion = db.query(GameSession).filter(GameSession.id == pin).first() or sesion
     sesion.estado = "terminado"
-    sala.estado = "terminado"
+    sesion.terminado_en = datetime.utcnow()
     db.commit()
 
-    payload = _ranking_payload(sala, terminada=True)
+    payload = _ranking_payload(sala, terminada=True, resultados_guardados=resultados_guardados)
     _broadcast_jugadores(sala, payload)
-    for jugador in list(sala.jugadores):
+    for jugador in jugadores:
         # Pide a cada conexión de jugador que se cierre sola, DESPUÉS de haber
         # despachado el ranking final (la cola respeta el orden de llegada).
-        jugador.loop.call_soon_threadsafe(jugador.cola.put_nowait, _CERRAR_CONEXION)
-    await _enviar_host_directo(host_ws, payload)
+        if jugador.conectado:
+            _encolar(jugador.loop, jugador.cola, _CERRAR_CONEXION)
+    if host_ws is not None:
+        await _enviar_host_directo(host_ws, payload)
+    else:
+        _notificar_host(sala, payload)
+        if sala.host_cola is not None and sala.host_loop is not None:
+            _encolar(sala.host_loop, sala.host_cola, _CERRAR_CONEXION)
 
     _juegos_en_memoria.pop(pin, None)
 
@@ -1106,31 +1812,40 @@ async def _manejar_siguiente_pregunta(
     db: Session, pin: str, sesion: GameSession, sala: SalaEnVivo, host_ws: WebSocket
 ) -> bool:
     """Devuelve True si la partida terminó (no quedan más preguntas)."""
-    if sesion.estado == "jugando" and not sala.ranking_cerrado_actual:
-        # Cierra la pregunta actual — solo si todavía no se cerró sola (todos
-        # respondieron ya mandó este mismo ranking desde `_manejar_respuesta`).
-        await _broadcast_todos_desde_host(sala, host_ws, _ranking_payload(sala))
+    # Cierra la pregunta actual — solo si todavía no se cerró sola (todos
+    # respondieron o venció el tiempo ya mandó este mismo ranking).
+    await _cerrar_pregunta(sala, host_ws)
 
     if sesion.estado == "lobby":
         sesion.estado = "jugando"
+        sesion.iniciado_en = datetime.utcnow()
         sala.estado = "jugando"
         siguiente_index = 0
     else:
         siguiente_index = sesion.pregunta_actual_index + 1
 
-    if siguiente_index >= len(PREGUNTAS_JUEGO):
+    if siguiente_index >= len(sala.preguntas):
         await _terminar_partida(db, pin, sesion, sala, host_ws)
         return True
 
     sesion.pregunta_actual_index = siguiente_index
     sala.pregunta_actual_index = siguiente_index
+    sala.preguntas_lanzadas = siguiente_index + 1
     db.commit()
 
     for jugador in sala.jugadores:
         jugador.respondio_actual = False
     sala.ranking_cerrado_actual = False
+    sala.pregunta_inicio = time.monotonic()
+    _cancelar_tarea(sala.timer_task)
+    sala.timer_task = asyncio.ensure_future(
+        _vencimiento_pregunta(sala, siguiente_index, sala.tiempo_por_pregunta)
+    )
 
-    _broadcast_jugadores(sala, _pregunta_payload(siguiente_index))
+    payload = _pregunta_payload(sala, siguiente_index)
+    _broadcast_jugadores(sala, payload)
+    # Called from the host's own task (reacting to its command), so a direct send is safe.
+    await _enviar_host_directo(host_ws, payload)
     return False
 
 
@@ -1140,34 +1855,60 @@ async def _manejar_respuesta(sala: SalaEnVivo, jugador: JugadorConectado, opcion
     Usa `sala.estado`/`sala.pregunta_actual_index` (no un `GameSession` leído
     por la sesión de BD propia de esta conexión al unirse): ese objeto queda
     desactualizado en cuanto el host avanza la partida, porque cada conexión
-    de jugador usa su propia sesión corta e independiente de la del host."""
-    if sala.estado != "jugando" or jugador.respondio_actual:
+    de jugador usa su propia sesión corta e independiente de la del host.
+
+    Se ignoran respuestas duplicadas y las que llegan con la pregunta ya cerrada.
+    La respuesta se guarda en el jugador y se persiste al terminar la partida."""
+    if sala.estado != "jugando" or sala.ranking_cerrado_actual or jugador.respondio_actual:
         return
 
-    pregunta = PREGUNTAS_JUEGO[sala.pregunta_actual_index]
-    jugador.respondidas += 1
-    if opcion_index == pregunta["correcta"]:
+    pregunta = sala.preguntas[sala.pregunta_actual_index]
+    valida = type(opcion_index) is int and 0 <= opcion_index < len(pregunta["opciones"])
+    correcta = valida and opcion_index == pregunta["correcta_index"]
+    if correcta:
         jugador.aciertos += 1
         jugador.puntaje_acumulado += 100  # 100 puntos fijos por correcta, sin bonus por velocidad
+    transcurrido = min(max(time.monotonic() - sala.pregunta_inicio, 0.0), float(sala.tiempo_por_pregunta))
+    jugador.respuestas.append({
+        "pregunta_index": sala.pregunta_actual_index,
+        "opcion_index": opcion_index if valida else None,
+        "correcta": correcta,
+        "tiempo_ms": int(transcurrido * 1000),
+    })
     jugador.respondio_actual = True
 
     _notificar_host(sala, {"tipo": "jugador_respondio", "apodo": jugador.apodo})
-
-    if sala.jugadores and all(j.respondio_actual for j in sala.jugadores):
-        sala.ranking_cerrado_actual = True
-        payload = _ranking_payload(sala)
-        _broadcast_jugadores(sala, payload)
-        _notificar_host(sala, payload)
+    await _cerrar_si_todos_respondieron(sala)
 
 
 @app.post("/juegos", response_model=CrearJuegoResponse)
-def crear_juego(user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)):
-    """Docente/admin crea una sala nueva. Las preguntas no se eligen: siempre
-    se juega el banco fijo completo, en orden."""
+def crear_juego(
+    request: CrearJuegoRequest,
+    user: AccountUser = Depends(require_docente),
+    db: Session = Depends(get_db),
+):
+    """Docente/admin crea una sala a partir de un cuestionario (propio, de ejemplo, o cualquiera si
+    es admin). Las preguntas se copian a la partida en este momento."""
+    cuestionario = _cuestionario_o_error(db, request.cuestionario_id, user, editar=False)
+    if request.curso_id is not None:
+        curso = _curso_o_error(db, request.curso_id, user)
+        if not curso.activo:
+            raise HTTPException(status_code=409, detail="El curso está archivado")
+    snapshot = cuestionarios.snapshot_preguntas(cuestionario)
     pin = _generar_pin_unico(db)
-    sesion = GameSession(id=pin, creado_por=user.username, estado="lobby", pregunta_actual_index=0)
+    sesion = GameSession(
+        id=pin, creado_por=user.username, docente_id=user.id, estado="lobby", pregunta_actual_index=0,
+        cuestionario_id=cuestionario.id, titulo=cuestionario.titulo, materia=cuestionario.materia,
+        preguntas_json=json.dumps(snapshot, ensure_ascii=False),
+        tiempo_por_pregunta=request.tiempo_por_pregunta, permitir_invitados=request.permitir_invitados,
+        curso_id=request.curso_id,
+    )
     db.add(sesion)
     db.commit()
+    _juegos_en_memoria[pin] = SalaEnVivo(
+        snapshot, request.tiempo_por_pregunta, request.permitir_invitados,
+        cuestionario.titulo, cuestionario.materia,
+    )
     return CrearJuegoResponse(pin=pin, link=f"/juego/{pin}")
 
 
@@ -1179,14 +1920,40 @@ def estado_juego(pin: str, db: Session = Depends(get_db)):
     if not sesion:
         return JuegoEstadoResponse(existe=False, estado=None, jugadores_conectados=0)
     sala = _juegos_en_memoria.get(pin)
-    conectados = len(sala.jugadores) if sala else 0
-    return JuegoEstadoResponse(existe=True, estado=sesion.estado, jugadores_conectados=conectados)
+    conectados = len([j for j in sala.jugadores if j.conectado]) if sala else 0
+    curso = db.query(Curso).filter(Curso.id == sesion.curso_id).first() if sesion.curso_id else None
+    return JuegoEstadoResponse(
+        existe=True, estado=sesion.estado, jugadores_conectados=conectados,
+        titulo=sesion.titulo, permitir_invitados=bool(sesion.permitir_invitados),
+        curso_nombre=curso.nombre if curso else None,
+    )
+
+
+
+async def _gracia_host(pin: str, sala: SalaEnVivo) -> None:
+    """Si el host no vuelve dentro de `HOST_GRACIA_SEGUNDOS`, termina la partida
+    (persiste resultados y manda el ranking final igual que una terminación normal)."""
+    try:
+        await asyncio.sleep(HOST_GRACIA_SEGUNDOS)
+    except asyncio.CancelledError:
+        return
+    if sala.host_ws is not None or sala.estado == "terminado":
+        return
+    db = _abrir_sesion_db()
+    try:
+        sesion = db.query(GameSession).filter(GameSession.id == pin).first()
+        if sesion and sesion.estado != "terminado":
+            await _terminar_partida(db, pin, sesion, sala, None)
+    finally:
+        db.close()
+
 
 
 @app.websocket("/ws/juegos/{pin}/host")
 async def ws_juego_host(websocket: WebSocket, pin: str, token: Optional[str] = Query(None)):
     """Auth del docente/admin vía token de sesión normal por query string (el patrón
     estándar para WS, ya que el navegador no manda headers custom fácilmente acá).
+    Los rechazos mandan `{"tipo":"error"}` y cierran con 1008.
 
     No usa `Depends(get_db)`: una sesión de BD inyectada así quedaría abierta
     durante TODA la conexión (mientras se espera el próximo mensaje del host,
@@ -1198,22 +1965,38 @@ async def ws_juego_host(websocket: WebSocket, pin: str, token: Optional[str] = Q
     try:
         user = auth.validate_session(db, token) if token else None
         if not user or user.role not in ("docente", "admin"):
-            await websocket.close(code=1008)
+            await _rechazar_ws(websocket, "No autorizado")
             return
 
         sesion = db.query(GameSession).filter(GameSession.id == pin).first()
-        if not sesion or sesion.creado_por != user.username:
+        if not sesion or not sesion.preguntas_json or sesion.creado_por != user.username:
             # Sala inexistente, o de otro docente: no debería poder controlarla.
-            await websocket.close(code=1008)
+            await _rechazar_ws(websocket, "La partida no existe")
             return
+        if sesion.estado == "terminado":
+            await _rechazar_ws(websocket, "La partida ya terminó")
+            return
+        estado_db, index_db = sesion.estado, sesion.pregunta_actual_index
+        sala = _obtener_sala(pin, sesion)
     finally:
         db.close()
 
     await websocket.accept()
-    sala = _juegos_en_memoria.setdefault(pin, SalaEnVivo())
+    if sala.estado == "lobby" and estado_db == "jugando":
+        # Sala recreada tras perder memoria (reinicio): retoma desde la BD, sin pregunta abierta.
+        sala.estado, sala.pregunta_actual_index, sala.ranking_cerrado_actual = "jugando", index_db, True
+        sala.preguntas_lanzadas = index_db + 1
+
+    # Reconexión: cancela la gracia y desplaza una conexión de host anterior, si la hay.
+    _cancelar_tarea(sala.gracia_task)
+    sala.gracia_task = None
+    if sala.host_cola is not None and sala.host_loop is not None:
+        _encolar(sala.host_loop, sala.host_cola, _CERRAR_CONEXION)
     sala.host_ws = websocket
     sala.host_cola = asyncio.Queue()
     sala.host_loop = asyncio.get_event_loop()
+    # Encolado ANTES de cualquier otro mensaje: lo primero que ve el host es el estado.
+    sala.host_cola.put_nowait(_estado_payload(sala, para_host=True))
 
     async def manejar_mensaje_host(data: object) -> bool:
         tipo = data.get("tipo") if isinstance(data, dict) else None
@@ -1222,6 +2005,8 @@ async def ws_juego_host(websocket: WebSocket, pin: str, token: Optional[str] = Q
         db = _abrir_sesion_db()
         try:
             sesion_actual = db.query(GameSession).filter(GameSession.id == pin).first()
+            if sala.estado == "terminado" or sesion_actual is None:
+                return False
             if tipo == "siguiente_pregunta":
                 terminado = await _manejar_siguiente_pregunta(db, pin, sesion_actual, sala, websocket)
             else:
@@ -1238,18 +2023,29 @@ async def ws_juego_host(websocket: WebSocket, pin: str, token: Optional[str] = Q
             sala.host_ws = None
             sala.host_cola = None
             sala.host_loop = None
+            if sala.estado != "terminado":
+                _cancelar_tarea(sala.gracia_task)
+                sala.gracia_task = asyncio.ensure_future(_gracia_host(pin, sala))
+
 
 
 @app.websocket("/ws/juegos/{pin}/jugador")
 async def ws_juego_jugador(websocket: WebSocket, pin: str):
     """Misma razón que en el host para no usar `Depends(get_db)`: la BD solo
-    hace falta un instante al unirse, no durante toda la espera de preguntas."""
+    hace falta un instante al unirse, no durante toda la espera de preguntas.
+
+    Primer mensaje: `{apodo, token?, jugador_token?}`. `token` = sesión de estudiante (jugador
+    identificado, ligado a su cuenta); sin `token` solo entran invitados si la partida lo permite."""
     db = _abrir_sesion_db()
     try:
         sesion = db.query(GameSession).filter(GameSession.id == pin).first()
-        if not sesion or sesion.estado == "terminado":
-            await websocket.close(code=1008)
+        if not sesion or not sesion.preguntas_json:
+            await _rechazar_ws(websocket, "La partida no existe")
             return
+        if sesion.estado == "terminado":
+            await _rechazar_ws(websocket, "La partida ya terminó")
+            return
+        sala = _obtener_sala(pin, sesion)
 
         await websocket.accept()
 
@@ -1261,42 +2057,95 @@ async def ws_juego_jugador(websocket: WebSocket, pin: str):
         if not isinstance(primer_mensaje, dict):
             primer_mensaje = {}
 
+        # Reconexión: un `jugador_token` válido de ESTA sala reengancha el mismo slot
+        # (puntaje y estado de respuesta intactos) sin revalidar apodo ni sesión.
+        token_reconexion = primer_mensaje.get("jugador_token")
+        jugador_previo = None
+        if isinstance(token_reconexion, str) and token_reconexion:
+            jugador_previo = next(
+                (j for j in sala.jugadores if secrets.compare_digest(j.token, token_reconexion)), None
+            )
+
         apodo = str(primer_mensaje.get("apodo") or "").strip()
-        student_id = primer_mensaje.get("student_id") or None
-        device_key = primer_mensaje.get("device_key") or None
-
-        error_apodo = _validar_apodo(db, apodo)
-        if error_apodo:
-            await websocket.send_json({"tipo": "error", "mensaje": error_apodo})
-            await websocket.close(code=1008)
-            return
-
         student_id_valido = None
-        if student_id:
-            estudiante = db.query(StudentProfile).filter(StudentProfile.student_id == student_id).first()
-            if not estudiante:
-                estudiante = StudentProfile(student_id=student_id)
-                db.add(estudiante)
-                db.flush()
-            autorizado, _ = auth.verificar_o_reclamar_device_key(estudiante, device_key)
-            db.commit()
-            if not autorizado:
-                # Mismo mensaje que ya usa el resto del proyecto en los 403 de device key:
-                # un identificado inválido NUNCA entra como invitado silenciosamente.
-                await websocket.send_json({
-                    "tipo": "error",
-                    "mensaje": "Este ID de estudiante ya está en uso desde otro dispositivo.",
-                })
+        if jugador_previo is None:
+            token_sesion = primer_mensaje.get("token")
+            error = None
+            if token_sesion:
+                user = auth.validate_session(db, token_sesion) if isinstance(token_sesion, str) else None
+                if not user or user.role != "estudiante":
+                    # Una sesión inválida NUNCA entra como invitado silenciosamente.
+                    error = "Tu sesión no es válida. Inicia sesión como estudiante e inténtalo de nuevo"
+                elif user.debe_cambiar_password:
+                    error = MENSAJE_CAMBIAR_PASSWORD
+                elif sesion.curso_id and not cursos_svc.esta_matriculado(
+                    db, sesion.curso_id, auth.student_id_de_usuario(user.username)
+                ):
+                    error = "No estás matriculado en este curso"
+                else:
+                    student_id_valido = auth.student_id_de_usuario(user.username)
+                    if not apodo:
+                        perfil = db.query(StudentProfile).filter(
+                            StudentProfile.student_id == student_id_valido
+                        ).first()
+                        apodo = ((perfil.nombre if perfil and perfil.nombre else user.username) or "").strip()[:20]
+            elif not sala.permitir_invitados:
+                error = "Esta partida requiere iniciar sesión"
+            if error is None:
+                error = _validar_apodo(db, apodo)
+            if error:
+                await websocket.send_json({"tipo": "error", "mensaje": error})
                 await websocket.close(code=1008)
                 return
-            student_id_valido = student_id
     finally:
         db.close()
 
-    sala = _juegos_en_memoria.setdefault(pin, SalaEnVivo())
-    jugador = JugadorConectado(websocket, apodo, student_id_valido)
-    sala.jugadores.append(jugador)
-    _notificar_host(sala, {"tipo": "jugador_unido", "apodo": apodo})
+    # Desde acá NO hay awaits hasta el final del bloque: el chequeo de apodo/cuenta duplicados,
+    # el alta y el snapshot de estado son atómicos respecto de otras conexiones.
+    if sala.estado == "terminado":
+        await websocket.send_json({"tipo": "error", "mensaje": "La partida ya terminó"})
+        await websocket.close(code=1008)
+        return
+
+    if jugador_previo is None and student_id_valido:
+        # Una sola conexión por estudiante y partida.
+        existente = next((j for j in sala.jugadores if j.student_id == student_id_valido), None)
+        if existente is not None:
+            if existente.conectado:
+                await websocket.send_json({
+                    "tipo": "error",
+                    "mensaje": "Ya estás conectado a esta partida desde otro dispositivo o pestaña",
+                })
+                await websocket.close(code=1008)
+                return
+            jugador_previo = existente  # volvió tras desconectarse: recupera su lugar y su puntaje
+
+    if jugador_previo is not None and jugador_previo in sala.jugadores:
+        jugador = jugador_previo
+        if jugador.conectado:
+            _encolar(jugador.loop, jugador.cola, _CERRAR_CONEXION)  # desplaza la conexión vieja
+        jugador.websocket = websocket
+        jugador.cola = asyncio.Queue()
+        jugador.loop = asyncio.get_event_loop()
+        jugador.conectado = True
+        nuevo = False
+    else:
+        apodo_norm = apodo.casefold()
+        if not apodo or any(j.apodo.strip().casefold() == apodo_norm for j in sala.jugadores):
+            mensaje = "Ese apodo ya está en uso en esta partida" if apodo else "El apodo no puede estar vacío"
+            await websocket.send_json({"tipo": "error", "mensaje": mensaje})
+            await websocket.close(code=1008)
+            return
+        jugador = JugadorConectado(websocket, apodo, student_id_valido)
+        sala.jugadores.append(jugador)
+        nuevo = True
+
+    # Primero bienvenida + estado (quedan antes de cualquier broadcast posterior).
+    jugador.cola.put_nowait({"tipo": "bienvenida", "jugador_token": jugador.token, "apodo": jugador.apodo})
+    jugador.cola.put_nowait(_estado_payload(sala, jugador))
+    if nuevo:
+        _notificar_host(sala, {"tipo": "jugador_unido", "apodo": jugador.apodo})
+    _notificar_host(sala, {"tipo": "jugadores", "jugadores": _jugadores_lista(sala)})
 
     async def manejar_mensaje_jugador(data: object) -> bool:
         if isinstance(data, dict) and data.get("tipo") == "responder":
@@ -1306,8 +2155,194 @@ async def ws_juego_jugador(websocket: WebSocket, pin: str):
     try:
         await _bucle_conexion(websocket, jugador.cola, manejar_mensaje_jugador)
     finally:
-        if jugador in sala.jugadores:
-            sala.jugadores.remove(jugador)
+        # Si esta conexión fue desplazada por una reconexión, el jugador ya no es "suyo".
+        if jugador.websocket is websocket:
+            jugador.conectado = False
+            if sala.estado != "terminado":
+                _notificar_host(sala, {"tipo": "jugador_salio", "apodo": jugador.apodo})
+                _notificar_host(sala, {"tipo": "jugadores", "jugadores": _jugadores_lista(sala)})
+                # Los que quedan conectados pueden ser todos los que faltaban por responder.
+                await _cerrar_si_todos_respondieron(sala)
+
+
+
+# ============ HISTORIAL DE PARTIDAS (docente/admin) ============
+
+def _juego_visible(db: Session, user: AccountUser, pin: str) -> GameSession:
+    """Partida del docente (el admin ve todas). Ajena o inexistente: 404, sin revelar cuál."""
+    sesion = db.query(GameSession).filter(GameSession.id == pin, GameSession.preguntas_json.isnot(None)).first()
+    if not sesion or (user.role != "admin" and sesion.creado_por != user.username):
+        raise HTTPException(status_code=404, detail="La partida no existe")
+    return sesion
+
+
+def _pct_aciertos(participaciones: list) -> Optional[float]:
+    valores = [100 * p.aciertos / p.total_preguntas for p in participaciones if p.total_preguntas]
+    return round(sum(valores) / len(valores), 1) if valores else None
+
+
+def _cursos_resumen(db: Session, ids: set) -> dict:
+    if not ids:
+        return {}
+    return {c.id: cursos_svc.resumen(c) for c in db.query(Curso).filter(Curso.id.in_(ids)).all()}
+
+
+@app.get("/docente/juegos")
+def listar_juegos(
+    curso_id: Optional[int] = Query(None, description="Solo las partidas de este curso"),
+    user: AccountUser = Depends(require_docente), db: Session = Depends(get_db),
+):
+    """Historial de partidas (más nuevas primero). `participantes` incluye a los invitados; `curso` es
+    {id, nombre, paralelo} o null si la partida no es de un curso."""
+    q = db.query(GameSession).filter(GameSession.preguntas_json.isnot(None))
+    if user.role != "admin":
+        q = q.filter(GameSession.creado_por == user.username)
+    if curso_id is not None:
+        q = q.filter(GameSession.curso_id == curso_id)
+    juegos = q.order_by(GameSession.creado_en.desc()).all()
+    cursos_por_id = _cursos_resumen(db, {j.curso_id for j in juegos if j.curso_id})
+    por_pin: dict[str, list] = {}
+    if juegos:
+        for p in db.query(ParticipacionJuego).filter(ParticipacionJuego.pin.in_([j.id for j in juegos])).all():
+            por_pin.setdefault(p.pin, []).append(p)
+    return [
+        {
+            "pin": j.id,
+            "titulo": j.titulo,
+            "creado_en": j.creado_en.isoformat() if j.creado_en else None,
+            "terminado_en": j.terminado_en.isoformat() if j.terminado_en else None,
+            "estado": _ESTADO_PUBLICO.get(j.estado, j.estado),
+            "participantes": len(por_pin.get(j.id, [])),
+            "invitados": sum(1 for p in por_pin.get(j.id, []) if p.es_invitado),
+            "promedio_aciertos_pct": _pct_aciertos(por_pin.get(j.id, [])),
+            "curso": cursos_por_id.get(j.curso_id),
+        }
+        for j in juegos
+    ]
+
+
+def _detalle_juego(db: Session, user: AccountUser, pin: str) -> dict:
+    sesion = _juego_visible(db, user, pin)
+    preguntas = json.loads(sesion.preguntas_json or "[]")
+    participaciones = db.query(ParticipacionJuego).filter(ParticipacionJuego.pin == pin).order_by(
+        ParticipacionJuego.posicion, ParticipacionJuego.id
+    ).all()
+    ids = [p.student_id for p in participaciones if p.student_id]
+    nombres = {
+        s.student_id: s.nombre
+        for s in db.query(StudentProfile).filter(StudentProfile.student_id.in_(ids)).all()
+    } if ids else {}
+
+    distribucion = [[0] * len(p["opciones"]) for p in preguntas]
+    correctas = [0] * len(preguntas)
+    for r in db.query(RespuestaJuego).join(
+        ParticipacionJuego, RespuestaJuego.participacion_id == ParticipacionJuego.id
+    ).filter(ParticipacionJuego.pin == pin).all():
+        if 0 <= r.pregunta_index < len(preguntas):
+            if r.opcion_index is not None and 0 <= r.opcion_index < len(distribucion[r.pregunta_index]):
+                distribucion[r.pregunta_index][r.opcion_index] += 1
+            if r.correcta:
+                correctas[r.pregunta_index] += 1
+
+    lanzadas = max((p.total_preguntas or 0 for p in participaciones), default=0)
+    return {
+        "juego": {
+            "pin": sesion.id,
+            "titulo": sesion.titulo,
+            "cuestionario_id": sesion.cuestionario_id,
+            "docente": sesion.creado_por,
+            "curso": _cursos_resumen(db, {sesion.curso_id}).get(sesion.curso_id) if sesion.curso_id else None,
+            "estado": _ESTADO_PUBLICO.get(sesion.estado, sesion.estado),
+            "tiempo_por_pregunta": sesion.tiempo_por_pregunta,
+            "permitir_invitados": bool(sesion.permitir_invitados),
+            "total_preguntas": len(preguntas),
+            "participantes": len(participaciones),
+            "invitados": sum(1 for p in participaciones if p.es_invitado),
+            "promedio_aciertos_pct": _pct_aciertos(participaciones),
+            "creado_en": sesion.creado_en.isoformat() if sesion.creado_en else None,
+            "iniciado_en": sesion.iniciado_en.isoformat() if sesion.iniciado_en else None,
+            "terminado_en": sesion.terminado_en.isoformat() if sesion.terminado_en else None,
+        },
+        "ranking": [
+            {
+                "posicion": p.posicion,
+                "apodo": p.apodo,
+                "nombre": nombres.get(p.student_id) if p.student_id else None,
+                "usuario": auth.usuario_de_student_id(p.student_id) if p.student_id else None,
+                "es_invitado": bool(p.es_invitado),
+                "puntaje": p.puntaje,
+                "aciertos": p.aciertos,
+                "total": p.total_preguntas,
+            }
+            for p in participaciones
+        ],
+        "preguntas": [
+            {
+                "index": i,
+                "enunciado": q["enunciado"],
+                "opciones": q["opciones"],
+                "correcta_index": q["correcta_index"],
+                "distribucion": distribucion[i],
+                # % sobre los participantes; None si la pregunta nunca se llegó a abrir.
+                "pct_aciertos": (
+                    round(100 * correctas[i] / len(participaciones), 1)
+                    if participaciones and i < lanzadas else None
+                ),
+            }
+            for i, q in enumerate(preguntas)
+        ],
+    }
+
+
+@app.get("/docente/juegos/{pin}")
+def detalle_juego(pin: str, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)):
+    """Meta de la partida + ranking final + estadística por pregunta (desde el snapshot)."""
+    return _detalle_juego(db, user, pin)
+
+
+def _escribir_fila(hoja, valores: list) -> None:
+    """Agrega una fila; el texto que empieza con = + - @ se fuerza a texto (no se evalúa como
+    fórmula al abrir el .xlsx: los apodos los escriben los jugadores)."""
+    hoja.append(valores)
+    for celda in hoja[hoja.max_row]:
+        if isinstance(celda.value, str) and celda.data_type == "f":
+            celda.data_type = "s"
+
+
+@app.get("/docente/juegos/{pin}/exportar")
+def exportar_juego(pin: str, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)):
+    """Descarga el resultado de la partida en .xlsx (hojas Ranking y Preguntas)."""
+    import openpyxl
+
+    detalle = _detalle_juego(db, user, pin)
+    libro = openpyxl.Workbook()
+    ranking = libro.active
+    ranking.title = "Ranking"
+    _escribir_fila(ranking, ["Posición", "Apodo", "Nombre", "Usuario", "Invitado", "Puntaje", "Aciertos", "Total preguntas"])
+    for r in detalle["ranking"]:
+        _escribir_fila(ranking, [
+            r["posicion"], r["apodo"], r["nombre"], r["usuario"],
+            "Sí" if r["es_invitado"] else "No", r["puntaje"], r["aciertos"], r["total"],
+        ])
+    preguntas = libro.create_sheet("Preguntas")
+    _escribir_fila(preguntas, [
+        "N.º", "Pregunta", "Opción A", "Opción B", "Opción C", "Opción D", "Correcta",
+        "Resp. A", "Resp. B", "Resp. C", "Resp. D", "% aciertos",
+    ])
+    for q in detalle["preguntas"]:
+        opciones = q["opciones"] + [None] * (4 - len(q["opciones"]))
+        distribucion = q["distribucion"] + [None] * (4 - len(q["distribucion"]))
+        _escribir_fila(preguntas, [
+            q["index"] + 1, q["enunciado"], *opciones, "ABCD"[q["correcta_index"]], *distribucion, q["pct_aciertos"],
+        ])
+    buffer = io.BytesIO()
+    libro.save(buffer)
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="partida-{pin}.xlsx"'},
+    )
+
 
 
 # ============ ADMIN: PALABRAS PROHIBIDAS EN APODOS (JUEGO EN VIVO) ============
@@ -1359,46 +2394,24 @@ def borrar_palabra_prohibida(palabra_id: int, db: Session = Depends(get_db)):
     return {"detail": "palabra eliminada"}
 
 
-# ============ RUTA COMPATIBILIDAD (ANTIGUO ENDPOINT) ============
 
-@app.post("/chatbot")
-def chatbot_legacy(request: StudentAttemptRequest, db: Session = Depends(get_db)):
-    """
-    Endpoint legacy para compatibilidad con frontend antiguo. Sin dependencies=[...]:
-    es tan público y anónimo como /estudiante/intento, así que lleva la misma protección.
-    """
-    return _procesar_intento_con_idempotencia(request, db, enforce_device_key=True)
-
+# ============ CHAT CON EL AGENTE ============
 
 @app.post("/chatbot/mensaje", response_model=ChatMessageResponse)
-def chatbot_mensaje(request: ChatMessageRequest, db: Session = Depends(get_db)):
-    """Conversación con memoria interna por estudiante."""
-    estudiante = db.query(StudentProfile).filter(
-        StudentProfile.student_id == request.student_id
-    ).first()
+def chatbot_mensaje(
+    request: ChatMessageRequest,
+    user: AccountUser = Depends(require_estudiante),
+    db: Session = Depends(get_db),
+):
+    """Conversación con memoria interna del estudiante de la sesión."""
+    estudiante = _perfil_estudiante(db, user)
+    student_id = estudiante.student_id
 
-    if not estudiante:
-        estudiante = StudentProfile(
-            student_id=request.student_id,
-            nombre=request.nombre or f"Estudiante {request.student_id}"
-        )
-        db.add(estudiante)
-        db.commit()
-        db.refresh(estudiante)
 
-    autorizado, device_key_resultante = auth.verificar_o_reclamar_device_key(
-        estudiante, request.device_key
-    )
-    if not autorizado:
-        db.commit()  # por si alcanzó a reclamar algo (no debería, ya tenía hash)
-        raise HTTPException(
-            status_code=403,
-            detail="Este ID de estudiante ya está en uso desde otro dispositivo.",
-        )
     db.commit()
 
     db.add(AgentMessage(
-        student_id=request.student_id,
+        student_id=student_id,
         rol="user",
         mensaje=request.mensaje,
         fecha=datetime.utcnow()
@@ -1406,7 +2419,7 @@ def chatbot_mensaje(request: ChatMessageRequest, db: Session = Depends(get_db)):
     db.commit()
 
     historial_db = db.query(AgentMessage).filter(
-        AgentMessage.student_id == request.student_id
+        AgentMessage.student_id == student_id
     ).order_by(AgentMessage.fecha.desc()).limit(8).all()
 
     historial = [
@@ -1415,7 +2428,7 @@ def chatbot_mensaje(request: ChatMessageRequest, db: Session = Depends(get_db)):
     ]
 
     intentos_recientes = db.query(AttemptHistory).filter(
-        AttemptHistory.student_id == request.student_id
+        AttemptHistory.student_id == student_id
     ).order_by(AttemptHistory.fecha.desc()).limit(3).all()
 
     contexto_parts = []
@@ -1438,7 +2451,7 @@ def chatbot_mensaje(request: ChatMessageRequest, db: Session = Depends(get_db)):
     )
 
     db.add(AgentMessage(
-        student_id=request.student_id,
+        student_id=student_id,
         rol="assistant",
         mensaje=respuesta["respuesta"],
         fecha=datetime.utcnow()
@@ -1446,124 +2459,30 @@ def chatbot_mensaje(request: ChatMessageRequest, db: Session = Depends(get_db)):
     db.commit()
 
     return ChatMessageResponse(
-        student_id=request.student_id,
+        student_id=student_id,
         respuesta=respuesta["respuesta"],
         fuente=respuesta["fuente"],
         historial_usado=len(historial),
         contexto=contexto_estudiante,
-        device_key=device_key_resultante,
     )
 
 
-# ============ INTEGRACIONES CON PLATAFORMAS GAMIFICADAS ============
-# Para demostración de integración con Kahoot, Quizizz, Classcraft, etc.
-# NOTA: esto es una SIMULACIÓN. Los datos se ingresan manualmente desde el
-# formulario para imitar lo que la plataforma real enviaría; no hay conexión
-# real a los servidores de Kahoot/Quizizz (no ofrecen webhooks públicos).
 
-def _procesar_intento_webhook(
-    db: Session, student_id: str, nombre: Optional[str], score: float,
-    time_spent: Optional[float], errors: Optional[list], materia: Optional[str], tema: Optional[str]
-) -> FeedbackResponse:
-    """Arma el intento a partir de un payload de webhook (Kahoot/Quizizz) y lo procesa."""
-    tema_completo = tema or materia or "General"
-    if materia and tema:
-        tema_completo = f"{materia} - {tema}"
+# ============ CARGA MASIVA DE RESULTADOS (EXCEL/CSV, docente/admin) ============
 
-    intento = StudentAttemptRequest(
-        student_id=student_id,
-        nombre=nombre,
-        puntaje=score,
-        tiempo_respuesta=time_spent,
-        errores=errors,
-        tema=tema_completo,
+
+PLANTILLA_CARGA = Path(__file__).resolve().parent / "plantilla_carga_resultados.xlsx"
+
+
+@app.get("/docente/carga-masiva/plantilla", dependencies=[Depends(require_docente)])
+def descargar_plantilla_carga():
+    """Plantilla de Excel para la carga masiva de resultados."""
+    if not PLANTILLA_CARGA.is_file():
+        raise HTTPException(status_code=404, detail="La plantilla no está disponible")
+    return FileResponse(
+        PLANTILLA_CARGA, filename="plantilla_carga_resultados.xlsx",
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
-    return _procesar_intento_con_idempotencia(intento, db, enforce_device_key=False)
-
-
-@app.post("/integraciones/kahoot/webhook", dependencies=[Depends(require_integracion)])
-def procesar_kahoot_webhook(request: KahootWebhookRequest, db: Session = Depends(get_db)):
-    """Webhook JSON para Kahoot adaptado al contexto educativo."""
-    feedback = _procesar_intento_webhook(
-        db, request.student_id, request.nombre, request.score, request.time_spent,
-        request.errors, request.materia, request.tema
-    )
-
-    return {
-        **feedback.model_dump(),
-        "plataforma": "kahoot",
-        "tipo_integracion": "webhook_json",
-        "materia": request.materia,
-        "tema": request.tema,
-        "resultado_plataforma": {
-            "correct_answers": request.correct_answers,
-            "incorrect_answers": request.incorrect_answers,
-            "time_spent": request.time_spent,
-            "errors": request.errors,
-        },
-        "accion_kahoot": {
-            "mostrar_insignia": feedback.insignias_desbloqueadas is not None,
-            "siguiente_nivel": feedback.nivel,
-            "desbloquear_contenido": f"{request.materia or 'Materia'} Avanzado" if request.score >= 80 else None,
-        },
-    }
-
-
-@app.post("/integraciones/quizizz/webhook", dependencies=[Depends(require_integracion)])
-def procesar_quizizz_webhook(request: QuizizzWebhookRequest, db: Session = Depends(get_db)):
-    """Webhook JSON para Quizizz adaptado al entorno educativo."""
-    feedback = _procesar_intento_webhook(
-        db, request.student_id, request.nombre, request.score, request.time_spent,
-        request.errors, request.materia, request.tema
-    )
-
-    return {
-        **feedback.model_dump(),
-        "plataforma": "quizizz",
-        "tipo_integracion": "webhook_json",
-        "materia": request.materia,
-        "tema": request.tema,
-        "quiz_id": request.quiz_id,
-        "resultado_plataforma": {
-            "answers": request.answers,
-            "time_spent": request.time_spent,
-            "errors": request.errors,
-        },
-        "quizizz_actions": {
-            "award_points": feedback.puntos_obtenidos,
-            "unlock_next_quiz": feedback.nivel == "subir",
-            "recommend_remediation": feedback.recomendacion,
-        },
-    }
-
-
-@app.post("/integraciones/classcraft/resultado", dependencies=[Depends(require_integracion)])
-def procesar_classcraft(
-    student_id: str = Query(...),
-    score: int = Query(...),
-    topic: str = Query(...),
-    db: Session = Depends(get_db)
-):
-    """
-    Integración con Classcraft (LMS gamificado).
-    """
-    request = StudentAttemptRequest(
-        student_id=student_id,
-        puntaje=float(score),
-        tema=topic
-    )
-
-    feedback = _procesar_intento_con_idempotencia(request, db, enforce_device_key=False)
-    
-    return {
-        **feedback.model_dump(),
-        "plataforma": "classcraft",
-        "classcraft_api": {
-            "experience_points": feedback.puntos_obtenidos,
-            "achievement_unlocked": feedback.insignias_desbloqueadas[0] if feedback.insignias_desbloqueadas else None,
-            "custom_feedback": feedback.mensaje
-        }
-    }
 
 
 def _valor_fila(fila: dict, columna: str):
@@ -1608,16 +2527,25 @@ def _external_event_id_determinista(filename: str, numero_fila: int, student_id:
     return hashlib.sha256(base.encode("utf-8")).hexdigest()
 
 
-@app.post("/integraciones/carga-manual/upload", dependencies=[Depends(require_docente)])
-def carga_manual_upload(archivo: UploadFile = File(...), db: Session = Depends(get_db)):
+@app.post("/docente/carga-masiva")
+def carga_manual_upload(
+    archivo: UploadFile = File(...),
+    curso_id: Optional[int] = Query(None, description="Si se indica, solo se aceptan filas de estudiantes matriculados en ese curso"),
+    user: AccountUser = Depends(require_docente),
+    db: Session = Depends(get_db),
+):
     """
-    Carga masiva de resultados de un quiz exportado manualmente (ej. Kahoot) a Excel/CSV.
+    Carga masiva de resultados de un quiz exportado a Excel/CSV.
     Procesa fila por fila y es tolerante a fallos parciales: una fila inválida se reporta
     como error pero no aborta el resto del archivo.
     Columnas esperadas (case-insensitive): student_id, nombre (opcional), materia, tema,
     puntaje, tiempo_respuesta (opcional), errores (opcional, separados por coma),
     fecha (opcional, formato YYYY-MM-DD; si se omite, usa la fecha/hora actual).
     """
+    matriculados = None
+    if curso_id is not None:
+        _curso_o_error(db, curso_id, user)
+        matriculados = set(cursos_svc.ids_matriculados(db, curso_id))
     contenido = archivo.file.read()
     try:
         filas = _leer_filas_archivo(archivo.filename or "", contenido)
@@ -1644,6 +2572,8 @@ def carga_manual_upload(archivo: UploadFile = File(...), db: Session = Depends(g
                 raise ValueError("puntaje es obligatorio")
 
             student_id = str(student_id).strip()
+            if matriculados is not None and student_id not in matriculados:
+                raise ValueError("El estudiante no está matriculado en el curso indicado")
 
             nombre = _valor_fila(fila, "nombre")
             tiempo_respuesta = _valor_fila(fila, "tiempo_respuesta")
@@ -1681,8 +2611,7 @@ def carga_manual_upload(archivo: UploadFile = File(...), db: Session = Depends(g
             )
             # Reusa _procesar_intento_con_idempotencia (y no _procesar_intento directo) para
             # heredar el mismo dedupe por external_event_id que ya usa /estudiante/intento.
-            # enforce_device_key=False: ya está detrás de require_docente (sesión real).
-            _procesar_intento_con_idempotencia(intento, db, enforce_device_key=False)
+            _procesar_intento_con_idempotencia(intento, db)
             exitosas += 1
         except HTTPException as exc:
             errores_reporte.append({"fila": indice, "motivo": str(exc.detail)})
@@ -1697,75 +2626,45 @@ def carga_manual_upload(archivo: UploadFile = File(...), db: Session = Depends(g
     }
 
 
-@app.get("/integraciones/documentacion")
-def documentacion_integraciones():
-    """
-    Documentación de cómo integrar tu agente con plataformas gamificadas.
-    """
-    return {
-        "titulo": "Integración con Plataformas Gamificadas",
-        "descripcion": "Simulación de webhooks para conectar tu agente a Kahoot, Quizizz y Classcraft. Los datos se ingresan manualmente para imitar lo que la plataforma real enviaría.",
-        "plataformas": {
-            "kahoot": {
-                "endpoint": "POST /integraciones/kahoot/webhook",
-                "cuerpo_json": "student_id, nombre, score, materia, tema, correct_answers, incorrect_answers, time_spent, errors",
-                "descripcion": "Simula el webhook de un reporte de Kahoot"
-            },
-            "quizizz": {
-                "endpoint": "POST /integraciones/quizizz/webhook",
-                "cuerpo_json": "student_id, nombre, score, materia, tema, quiz_id, answers, time_spent, errors",
-                "descripcion": "Simula el webhook de un reporte de Quizizz"
-            },
-            "classcraft": {
-                "endpoint": "POST /integraciones/classcraft/resultado",
-                "parametros": "student_id, score, topic",
-                "descripcion": "Para Classcraft LMS"
-            }
-        },
-        "respuesta_ejemplo": {
-            "mensaje": "Feedback personalizado",
-            "recomendacion": "Recomendación adaptativa",
-            "nivel": "mantener/subir/bajar",
-            "puntos_obtenidos": 85,
-            "insignias_desbloqueadas": ["racha_3_dias"],
-            "plataforma": "kahoot",
-            "tipo_integracion": "webhook_json"
-        },
-        "flujo_completo": "Ver INTEGRACION_PLATAFORMAS.py para documentación completa"
-    }
+
+# ============ SPA (frontend/dist) ============
+# Registrado AL FINAL: así ninguna ruta de API/WS queda tapada por el fallback.
+# Con el build presente, `/` sirve la SPA (la info JSON del servidor vive en GET /api/info)
+# y el link público `/juego/{pin}` cae en el fallback de index.html.
+
+FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
+
+# Primer segmento de las rutas de API: el fallback de la SPA NUNCA responde ahí
+# (un GET a un endpoint solo-POST debe seguir dando 405/404, no el index.html).
+_PREFIJOS_API = {
+    "api", "auth", "admin", "docente", "estudiante", "chatbot", "integraciones",
+    "sistema", "juegos", "ws", "docs", "redoc", "openapi.json",
+}
 
 
-@app.post("/integraciones/test-kahoot", dependencies=[Depends(require_docente)])
-def test_kahoot_simulado(db: Session = Depends(get_db)):
-    """
-    Test rápido simulando una integración con Kahoot (usa la misma lógica
-    que el webhook, en lote, para 3 estudiantes de ejemplo).
-    Prueba: POST /integraciones/test-kahoot
-    """
-    # Simular 3 estudiantes haciendo un quiz en Kahoot
-    test_data = [
-        {"student_id": "A04", "score": 65, "topic": "Ecuaciones lineales"},
-        {"student_id": "A05", "score": 82, "topic": "Ecuaciones lineales"},
-        {"student_id": "A06", "score": 55, "topic": "Ecuaciones lineales"}
-    ]
-    
-    resultados = []
-    for datos in test_data:
-        request = StudentAttemptRequest(
-            student_id=datos["student_id"],
-            puntaje=float(datos["score"]),
-            tema=datos["topic"]
-        )
-        feedback = _procesar_intento_con_idempotencia(request, db, enforce_device_key=False)
-        resultados.append({
-            "estudiante": datos["student_id"],
-            "feedback": feedback.model_dump(),
-            "plataforma": "kahoot"
-        })
-    
-    return {
-        "test": "Simulación de integración Kahoot",
-        "estudiantes_procesados": len(resultados),
-        "resultados": resultados,
-        "nota": "En producción, Kahoot enviaría estos datos via webhook"
-    }
+def _montar_spa(aplicacion: FastAPI, dist_dir: Path) -> bool:
+    """Monta `/assets` y el fallback GET -> index.html si existe el build. Devuelve si montó."""
+    index = dist_dir / "index.html"
+    if not index.is_file():
+        return False
+    if (dist_dir / "assets").is_dir():
+        aplicacion.mount("/assets", StaticFiles(directory=dist_dir / "assets"), name="spa-assets")
+    raiz = dist_dir.resolve()
+
+    @aplicacion.get("/{ruta:path}", include_in_schema=False)
+    def spa_fallback(ruta: str):
+        if ruta.split("/", 1)[0] in _PREFIJOS_API:
+            raise HTTPException(status_code=404, detail="Not Found")
+        if ruta:
+            archivo = (raiz / ruta).resolve()
+            if archivo.is_file() and raiz in archivo.parents:  # archivos del build (favicon, etc.)
+                return FileResponse(archivo)
+        return FileResponse(index)
+
+    return True
+
+
+if not _montar_spa(app, FRONTEND_DIST):
+    # Sin build del frontend: `/` conserva el JSON informativo de siempre.
+    app.add_api_route("/", root, methods=["GET"], include_in_schema=False)
+

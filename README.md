@@ -9,24 +9,25 @@ Agente IA para plataformas gamificadas educativas. Prototipo académico con aná
 
 ### ✅ Implementado:
 - ✓ SQLite + PostgreSQL support (configurable)
-- ✓ Modelos SQLAlchemy (StudentProfile, AttemptHistory, Achievement, DailyStreak)
-- ✓ Análisis inteligente sin IA (tendencias, patrones de error)
-- ✓ Sistema de puntos adaptativos
-- ✓ Racha diaria
-- ✓ Insignias automáticas (5 tipos)
-- ✓ Frontend mejorado con captura de datos completa
-- ✓ Endpoints profesionales con respuestas estructuradas
-- ✓ **NUEVO**: Integración opcional IA (OpenAI/Claude)
-- ✓ **NUEVO**: Endpoints para plataformas (Kahoot, Quizizz, Classcraft)
+- ✓ Análisis inteligente sin IA (tendencias, patrones de error), puntos adaptativos, racha diaria, insignias, niveles
+- ✓ Integración opcional de IA (OpenAI/Claude/Gemini/Ollama) para feedback y chat
+- ✓ **Cuentas de estudiante** (registro + login; el progreso queda ligado a la cuenta)
+- ✓ **Cuestionarios** creados por el docente (con uno de ejemplo) y **juego en vivo** propio (PIN, WebSockets)
+- ✓ Al terminar una partida, el resultado de cada estudiante identificado se carga solo al análisis adaptativo
+- ✓ Historial de partidas con ranking, estadística por pregunta y exportación a Excel
+- ✓ Carga masiva de resultados desde Excel/CSV (docente)
+- ✓ Cursos con código de inscripción; matrícula por código, al registrarse o por carga masiva de estudiantes (Excel/CSV, cédula ecuatoriana validada)
+- ✓ Partidas en vivo por curso (solo matriculados) y filtros por curso en panel, alertas e historial
+- ✓ Integraciones con Kahoot/Quizizz/Classcraft restauradas, apagadas por defecto y controladas por el admin
+- ✓ Roles: estudiante, docente, admin
 
 ### 📅 Próximas Fases:
-- [ ] Fase 3: Panel docente con visualizaciones
-- [ ] Fase 3: Desafíos personalizados
-- [ ] Fase 3: Exportación de reportes
+- [ ] Panel docente con más visualizaciones
+- [ ] Desafíos personalizados
 
 ### ⚙️ Opciones de IA:
 **Lee `PROPUESTA_ACADEMICA_IA.md` para elegir tu estrategia:**
-- **Opción 1 (Recomendado)**: Sin IA integrada - Análisis puro + Integración simulada
+- **Opción 1 (Recomendado)**: Sin IA integrada - Análisis puro
 - **Opción 2**: IA Local Gratuita (Ollama) - LLM local sin costos
 - **Opción 3**: IA Cloud (OpenAI/Claude/Gemini) - Máxima calidad, costo variable
 
@@ -97,134 +98,85 @@ uvicorn main:app --reload
 
 ### Abrir aplicación
 ```
-Abrir en navegador: file:///c:/chatbot_educativo/index.html
+Compilar el frontend una vez (`cd frontend && npm install && npm run build`) y abrir
+http://127.0.0.1:8000 (el backend sirve la app). Para desarrollo: `npm run dev` en `frontend/`
+y abrir http://localhost:5173.
 ```
 
-### Flujo de uso (Estudiante)
+### Flujo de uso
 
-1. **Registrar intento**:
-   - ID Estudiante: `A01` (se crea automáticamente)
-   - Nombre (opcional)
-   - Puntaje: 0-100
-   - Tiempo de respuesta (segundos)
-   - Tema (Ej: "Bases de Datos")
-   - Errores encontrados (seleccionar o escribir custom)
+1. **Estudiante**: se registra (nombre, usuario, contraseña) o inicia sesión; el perfil se crea y enlaza solo
+   (`student_id` = `est-<usuario>`). Registra intentos, chatea con el agente, ve su progreso y se une a partidas en vivo.
+   Con el código de un curso (al registrarse o en "unirse") queda matriculado. Si el docente lo cargó por Excel, entra con una
+   contraseña temporal y debe cambiarla en su primer inicio de sesión.
+2. **Docente**: crea cursos y comparte su código (o sube la lista de estudiantes en Excel), crea cuestionarios (2 a 4 opciones
+   por pregunta, hasta 50 preguntas), crea una partida con el PIN (opcionalmente solo para un curso), revisa el historial y
+   exporta resultados. También puede subir un Excel con resultados.
+3. **Admin**: además crea cuentas de docente, configura la IA y modera apodos del juego.
 
-2. **Recibir feedback inteligente**:
-   - Mensaje adaptativo basado en análisis
-   - Recomendación específica
-   - Puntos obtenidos (adaptativos)
-   - Insignias desbloqueadas (si aplica)
-
-3. **Ver progreso**:
-   - Puntos totales
-   - Racha de días
-   - Nivel actual
-   - Promedio de desempeño
+Rol por defecto del admin semilla: `admin` / `changeme123` (variables `ADMIN_SEED_USERNAME` / `ADMIN_SEED_PASSWORD`).
 
 ---
 
 ## 🔌 API Endpoints
 
-### 1. Iniciar Sesión Estudiante
-```
-GET /estudiante/inicio?student_id=A01&nombre=Juan
-```
-**Respuesta**: Perfil del estudiante (crea si no existe)
+Todas las rutas protegidas usan `Authorization: Bearer <token>`; el token se obtiene en `POST /auth/login`
+o `POST /auth/registro` (devuelven `{token, role, username, nombre?, student_id?, debe_cambiar_password}`). Detalle completo en `ESTADO_ACTUAL.md`.
 
-### 2. Procesar Intento (MAIN)
-```
+| Área | Endpoints |
+|---|---|
+| Sesión | `POST /auth/registro` (con `codigo_curso` opcional), `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `POST /auth/cambiar-password` |
+| Estudiante | `POST /estudiante/inicio`, `POST /estudiante/intento`, `GET /estudiante/historial`, `GET /estudiante/estadisticas`, `POST /chatbot/mensaje`, `POST /estudiante/cursos/unirse`, `GET /estudiante/cursos` |
+| Docente | `GET /docente/estudiantes`, `GET /docente/resumen-curso`, `GET /docente/alertas` (los tres con `?curso_id=`), `POST /docente/carga-masiva`, `GET /docente/carga-masiva/plantilla` |
+| Cursos | `GET/POST /docente/cursos`, `GET/PUT/DELETE /docente/cursos/{id}` (DELETE archiva), `POST .../regenerar-codigo`, `GET .../estudiantes`, `DELETE .../estudiantes/{student_id}`, `GET .../estudiantes/plantilla`, `POST .../estudiantes/carga`, `GET /docente/cargas-estudiantes/{id}/credenciales` |
+| Cuestionarios | `GET/POST /docente/cuestionarios`, `GET/PUT/DELETE /docente/cuestionarios/{id}`, `POST /docente/cuestionarios/{id}/duplicar` |
+| Juego en vivo | `POST /juegos`, `GET /juegos/{pin}`, `WS /ws/juegos/{pin}/host`, `WS /ws/juegos/{pin}/jugador` |
+| Historial de partidas | `GET /docente/juegos`, `GET /docente/juegos/{pin}`, `GET /docente/juegos/{pin}/exportar` |
+| Admin | `/admin/docentes`, `/admin/config/llm`, `/admin/palabras-prohibidas`, `GET /admin/integraciones`, `PUT /admin/integraciones/{plataforma}`, `/admin/integraciones/tokens` |
+| Integraciones | `POST /integraciones/kahoot/webhook`, `/integraciones/quizizz/webhook`, `/integraciones/classcraft/resultado` (apagadas por defecto, token `X-Role-Token`) |
+| Sistema | `GET /sistema/ia`, `GET /api/info` |
 
-### 3. Conversar con memoria interna del chatbot
+Ejemplo (estudiante):
 ```bash
-POST /chatbot/mensaje
-Content-Type: application/json
+TOKEN=$(curl -s -X POST http://127.0.0.1:8000/auth/registro -H "Content-Type: application/json" \
+  -d '{"nombre":"Juan Pérez","usuario":"juan.perez","password":"secreto1"}' | jq -r .token)
 
-{
-  "student_id": "A01",
-  "nombre": "Juan Pérez",
-  "mensaje": "¿Qué debo repasar de SQL?"
-}
+curl -X POST http://127.0.0.1:8000/estudiante/intento -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"puntaje":75,"tiempo_respuesta":3.2,"tema":"Bases de Datos","errores":["SQL JOIN"]}'
 ```
 
-El chatbot guarda el historial de mensajes por estudiante y usa ese contexto para responder.
-POST /estudiante/intento
-Content-Type: application/json
+El `student_id` siempre sale de la sesión del estudiante; docente/admin leen a cualquiera con `?student_id=`.
 
-{
-  "student_id": "A01",
-  "nombre": "Juan Pérez",
-  "puntaje": 75,
-  "tiempo_respuesta": 3.2,
-  "tema": "Bases de Datos",
-  "errores": ["SQL JOIN", "Sintaxis"]
-}
-```
+### Carga masiva (Excel/CSV)
 
-**Respuesta**:
-```json
-{
-  "mensaje": "¡Excelente! Mejoraste 15 puntos respecto al intento anterior.",
-  "recomendacion": "Enfócate en: SQL JOIN, Sintaxis",
-  "nivel": "subir",
-  "puntos_obtenidos": 85,
-  "insignias_desbloqueadas": ["racha_3_dias"]
-}
-```
+`POST /docente/carga-masiva` (multipart, campo `archivo`, sesión docente/admin). Columnas: `student_id, nombre, materia,
+tema, puntaje, tiempo_respuesta, errores, fecha`. La plantilla se descarga en `GET /docente/carga-masiva/plantilla`
+(se regenera con `python generar_plantilla.py`). Con `?curso_id=` solo se aceptan estudiantes matriculados en ese curso.
 
-### 3. Obtener Historial/Progreso
-```
-GET /estudiante/historial?student_id=A01
-```
+### Carga de estudiantes por curso (Excel/CSV)
 
-### 4. Obtener Estadísticas Completas
-```
-GET /estudiante/estadisticas?student_id=A01
-```
+Plantilla en `GET /docente/cursos/{id}/estudiantes/plantilla` (hojas «Estudiantes» e «Instrucciones»); se sube a
+`POST /docente/cursos/{id}/estudiantes/carga` (campo `archivo`, `.xlsx` o `.csv`, máximo 500 filas).
 
-### 5. Estado del Sistema IA (Fase 2)
-```
-GET /sistema/ia
-```
-**Respuesta**: Estado de la capa IA (habilitada, proveedor, modo)
+| Columna | Obligatoria | Formato |
+|---|---|---|
+| `cedula` | Sí | Cédula ecuatoriana válida de 10 dígitos (provincia 01-24 o 30, dígito verificador módulo 10). Es la identidad del estudiante |
+| `nombres` | Sí | Texto, máx. 60 caracteres |
+| `apellidos` | Sí | Texto, máx. 60 caracteres |
+| `correo` | No | Correo con formato válido |
+| `usuario` | No | 3-30 caracteres `[a-z0-9._-]`; si falta o está ocupado se genera (inicial del nombre + primer apellido, con sufijo numérico si hace falta) |
 
----
+Las filas válidas se procesan y las inválidas se informan con su número de fila. Si la cédula ya es de un estudiante, solo se
+matricula. Las cuentas nuevas reciben una contraseña temporal que se descarga **una sola vez** (`credenciales_id`, vence a los 30 min)
+y deben cambiarla al entrar.
 
-## 🔗 Endpoints de Integración con Plataformas Gamificadas
+### Integraciones (Kahoot, Quizizz, Classcraft)
 
-Tu agente puede conectarse a plataformas gamificadas educativas existentes como Kahoot, Quizizz, Classcraft, etc.
-
-### Integración Kahoot (Simulada)
-```
-POST /integraciones/kahoot/resultado?student_id=A01&score=75&topic=SQL
-```
-Simula un webhook desde Kahoot. En producción, Kahoot enviaría estos datos automáticamente.
-
-**Respuesta**: Feedback + acciones para Kahoot (mostrar insignia, siguiente nivel, etc.)
-
-### Integración Quizizz
-```
-POST /integraciones/quizizz/resultado?student_id=A01&score=82&topic=Algoritmos
-```
-
-### Integración Classcraft
-```
-POST /integraciones/classcraft/resultado?student_id=A01&score=88&topic=Python
-```
-
-### Documentación de Integraciones
-```
-GET /integraciones/documentacion
-```
-Retorna guía completa de cómo integrar con cada plataforma.
-
-### Test Simulado
-```
-GET /integraciones/test-kahoot
-```
-Simula 3 estudiantes haciendo un quiz en Kahoot. Útil para demos.
-
-**Ver `INTEGRACION_PLATAFORMAS.py` para documentación completa.**
+Apagadas por defecto: el admin las habilita en `PUT /admin/integraciones/{plataforma}` y emite un token en `/admin/integraciones/tokens`.
+Los webhooks identifican al estudiante por `usuario` o `cedula` y registran el intento con `origen` = la plataforma. Son una interfaz
+receptora preparada: la API de resultados de Kahoot requiere un plan Enterprise de pago y funciona consultando con OAuth2, así que un
+servicio intermedio debe obtener los resultados y reenviarlos. Detalle en `ESTADO_ACTUAL.md`.
 
 ---
 
@@ -307,28 +259,10 @@ Bonus:
 
 ---
 
-## 🧪 Pruebas Rápidas
+## 🧪 Pruebas
 
-### Test 1: Crear estudiante
 ```bash
-curl "http://127.0.0.1:8000/estudiante/inicio?student_id=A01&nombre=Juan"
-```
-
-### Test 2: Procesar intento
-```bash
-curl -X POST "http://127.0.0.1:8000/estudiante/intento" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "student_id": "A01",
-    "puntaje": 85,
-    "tema": "SQL",
-    "errores": ["JOIN"]
-  }'
-```
-
-### Test 3: Ver historial
-```bash
-curl "http://127.0.0.1:8000/estudiante/historial?student_id=A01"
+python -m pytest tests/ -q -p no:warnings   # usan SQLite en memoria, nunca students.db
 ```
 
 ---
@@ -339,10 +273,12 @@ curl "http://127.0.0.1:8000/estudiante/historial?student_id=A01"
 chatbot_educativo/
 ├── main.py                 ✓ Backend FastAPI mejorado
 ├── database.py             ✓ Config BD (SQLite/PostgreSQL)
-├── models.py               ✓ Modelos SQLAlchemy
+├── models.py               ✓ Modelos SQLAlchemy (+ migraciones idempotentes de columnas nuevas)
 ├── schemas.py              ✓ Validación Pydantic
+├── auth.py                 ✓ Sesiones, roles y cuentas de estudiante
+├── cuestionarios.py        ✓ Validación y semilla de cuestionarios
 ├── analytics.py            ✓ Lógica de análisis inteligente
-├── index.html              ✓ Frontend mejorado
+├── frontend/               ✓ SPA React + Vite (el backend sirve frontend/dist)
 ├── requirements.txt        ✓ Dependencias
 ├── .env                    ✓ Configuración
 ├── students.db             (Se crea automáticamente)
