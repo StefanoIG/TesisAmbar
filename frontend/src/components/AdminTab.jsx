@@ -18,9 +18,9 @@ import {
 } from 'lucide-react'
 import { API_BASE, enviarJson, fetchConSesion, formatearFecha, mensajeDeError, pedirJson } from '../api.js'
 import { PROVEEDORES_IA, etiquetaRol, plural } from '../formatters.js'
-import { DURATION, EASE, pulseElement, useEntrance, useStagger } from '../motion.js'
+import { DURATION, EASE, pulseElement, useStagger } from '../motion.js'
 import Spinner from './Spinner.jsx'
-import SubNav from './SubNav.jsx'
+import SubNav, { SubNavPanel } from './SubNav.jsx'
 import IntegracionesPanel from './IntegracionesPanel.jsx'
 import {
   Badge,
@@ -130,16 +130,6 @@ function rangoFechasTexto(inicio, fin) {
   if (a) return `Desde ${a}`
   if (b) return `Hasta ${b}`
   return 'Sin fechas definidas'
-}
-
-function AdminSectionStage({ children }) {
-  const ref = useRef(null)
-  useEntrance(ref, { y: 8, duration: DURATION.fast, ease: EASE.out }, [])
-  return (
-    <div ref={ref} className="flex flex-col gap-6">
-      {children}
-    </div>
-  )
 }
 
 export default function AdminTab({ sesion, onSesionExpirada, onAbrirAsistente, onLlmConfigGuardada }) {
@@ -433,11 +423,21 @@ export default function AdminTab({ sesion, onSesionExpirada, onAbrirAsistente, o
     }
   }, [role, passwordLista, seccionActiva])
 
+  const secciones = useMemo(
+    () =>
+      SECCIONES.map((s) => {
+        if (s.id === 'docentes' && docentes) return { ...s, badge: docentes.length, badgeTone: 'neutral' }
+        if (s.id === 'palabras' && palabras) return { ...s, badge: palabras.length, badgeTone: 'neutral' }
+        return s
+      }),
+    [docentes, palabras]
+  )
+
   return (
     <div className="flex flex-col gap-6">
-      <SubNav secciones={SECCIONES} activa={seccionActiva} onChange={setSeccionActiva} />
+      <SubNav secciones={secciones} activa={seccionActiva} onChange={setSeccionActiva} />
 
-      <AdminSectionStage key={seccionActiva}>
+      <SubNavPanel key={seccionActiva}>
       {seccionActiva === 'docentes' && (
         <>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -1014,7 +1014,7 @@ export default function AdminTab({ sesion, onSesionExpirada, onAbrirAsistente, o
           </Card>
         </>
       )}
-      </AdminSectionStage>
+      </SubNavPanel>
     </div>
   )
 }
