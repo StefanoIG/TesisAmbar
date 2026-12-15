@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Download, FileSpreadsheet, Upload } from 'lucide-react'
 import { API_BASE, descargarArchivo, fetchConSesion, mensajeDeError } from '../api.js'
+import { animate, DURATION, EASE, prefersReducedMotion, useEntrance } from '../motion.js'
 import Spinner from './Spinner.jsx'
 import StatTile from './StatTile.jsx'
 import CursoSelect, { useCursoFiltro } from './CursoSelect.jsx'
@@ -34,6 +35,28 @@ export default function CargaMasivaTab({ sesion, onSesionExpirada }) {
   const [resultado, setResultado] = useState(null)
   const [error, setError] = useState('')
   const { cursos, cursoId, setCursoId } = useCursoFiltro(sesion, onSesionExpirada)
+  const uploadIconRef = useRef(null)
+  const resultadoRef = useRef(null)
+
+  useLayoutEffect(() => {
+    const icon = uploadIconRef.current
+    if (!icon || prefersReducedMotion()) return undefined
+    const anim = animate(icon, {
+      translateY: arrastrando ? -5 : 0,
+      scale: arrastrando ? 1.15 : 1,
+      duration: DURATION.fast,
+      ease: EASE.out,
+    })
+    return () => {
+      try {
+        anim.cancel()
+      } catch {
+        // ignore
+      }
+    }
+  }, [arrastrando])
+
+  useEntrance(resultadoRef, { y: 12, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(resultado) }, [resultado])
 
   function elegir(file) {
     setError('')
@@ -179,7 +202,9 @@ export default function CargaMasivaTab({ sesion, onSesionExpirada }) {
                 : 'border-line-strong bg-paper'
           }`}
         >
-          <Upload size={20} className="text-ink-faint" />
+          <span ref={uploadIconRef} className="inline-flex">
+            <Upload size={20} className={arrastrando ? 'text-moss-600' : 'text-ink-faint'} />
+          </span>
           <p className="text-sm text-ink">
             {archivo ? (
               <>
@@ -222,35 +247,37 @@ export default function CargaMasivaTab({ sesion, onSesionExpirada }) {
       </Card>
 
       {resultado && (
-        <Card title="Resultado de la importación">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <StatTile label="Filas procesadas" value={resultado.total_filas} />
-            <StatTile label="Exitosas" value={resultado.exitosas} />
-            <StatTile label="Fallidas" value={resultado.fallidas} />
-          </div>
-          {resultado.errores && resultado.errores.length > 0 && (
-            <div className="flex flex-col gap-2">
-              <h4 className="text-sm font-semibold text-ink">Filas con errores</h4>
-              <p className="text-xs text-ink-muted">
-                Corrige estas filas en tu archivo y vuelve a subirlo; las demás ya se registraron.
-              </p>
-              <Table>
-                <THead>
-                  <Th>Fila</Th>
-                  <Th>Motivo</Th>
-                </THead>
-                <TBody>
-                  {resultado.errores.map((e, index) => (
-                    <Tr key={index} tone="danger">
-                      <Td numeric>{e.fila}</Td>
-                      <Td>{e.motivo}</Td>
-                    </Tr>
-                  ))}
-                </TBody>
-              </Table>
+        <div ref={resultadoRef}>
+          <Card title="Resultado de la importación">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <StatTile label="Filas procesadas" value={resultado.total_filas} />
+              <StatTile label="Exitosas" value={resultado.exitosas} />
+              <StatTile label="Fallidas" value={resultado.fallidas} />
             </div>
-          )}
-        </Card>
+            {resultado.errores && resultado.errores.length > 0 && (
+              <div className="flex flex-col gap-2">
+                <h4 className="text-sm font-semibold text-ink">Filas con errores</h4>
+                <p className="text-xs text-ink-muted">
+                  Corrige estas filas en tu archivo y vuelve a subirlo; las demás ya se registraron.
+                </p>
+                <Table>
+                  <THead>
+                    <Th>Fila</Th>
+                    <Th>Motivo</Th>
+                  </THead>
+                  <TBody>
+                    {resultado.errores.map((e, index) => (
+                      <Tr key={index} tone="danger">
+                        <Td numeric>{e.fila}</Td>
+                        <Td>{e.motivo}</Td>
+                      </Tr>
+                    ))}
+                  </TBody>
+                </Table>
+              </div>
+            )}
+          </Card>
+        </div>
       )}
     </div>
   )

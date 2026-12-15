@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Cpu,
   Maximize2,
@@ -9,8 +9,19 @@ import {
   X,
 } from 'lucide-react'
 import { API_BASE, fetchConSesion, mensajeDeError, pedirJson } from '../api.js'
+import {
+  animate,
+  DURATION,
+  EASE,
+  prefersReducedMotion,
+  stagger,
+  TypingDots,
+  useEntrance,
+  usePresence,
+  useStagger,
+  utils,
+} from '../motion.js'
 import { etiquetaCurso } from './CursoSelect.jsx'
-import Spinner from './Spinner.jsx'
 import { Button, Chip } from './ui'
 
 const SUBTITULO_ROL = {
@@ -215,6 +226,16 @@ export default function AsistenteDrawer({
 
   const chatBoxRef = useRef(null)
   const textareaRef = useRef(null)
+  const drawerRef = useRef(null)
+  const scrimRef = useRef(null)
+  const pillRef = useRef(null)
+  const pillDotRef = useRef(null)
+  const initChipsRef = useRef(null)
+  const followChipsRef = useRef(null)
+  const confirmRef = useRef(null)
+  const prevCountRef = useRef(mensajes.length)
+
+  const { mounted } = usePresence(abierto, DURATION.fast)
 
   const sugerenciasIniciales = sugerenciasPara(rol, seccionActual)
   const sugerenciasSeguimiento = seguimientoPara(rol, seccionActual, seccionTitulo)
@@ -302,6 +323,116 @@ export default function AsistenteDrawer({
     }, 60)
     return () => clearTimeout(timer)
   }, [abierto, cargando])
+
+  // Slide-in/out drawer + mobile scrim fade via usePresence.
+  useLayoutEffect(() => {
+    if (!mounted || prefersReducedMotion()) return undefined
+    const drawer = drawerRef.current
+    const scrim = scrimRef.current
+    const anims = []
+    if (drawer) {
+      anims.push(
+        animate(
+          drawer,
+          abierto
+            ? { translateX: ['100%', '0%'], opacity: [0.85, 1], duration: DURATION.normal, ease: EASE.expo }
+            : { translateX: ['0%', '100%'], opacity: [1, 0.85], duration: DURATION.fast, ease: EASE.in }
+        )
+      )
+    }
+    if (scrim) {
+      anims.push(
+        animate(scrim, {
+          opacity: abierto ? [0, 1] : [1, 0],
+          duration: abierto ? DURATION.normal : DURATION.fast,
+          ease: abierto ? EASE.out : EASE.in,
+        })
+      )
+    }
+    return () => {
+      anims.forEach((a) => {
+        try {
+          a.cancel()
+        } catch {
+          // ignore
+        }
+      })
+    }
+  }, [abierto, mounted])
+
+  // Floating pill entrance + breathing ochre AI dot when drawer is closed.
+  useEntrance(
+    pillRef,
+    { y: 10, scale: 0.9, duration: DURATION.normal, ease: EASE.springSoft, enabled: !mounted },
+    [mounted]
+  )
+
+  useLayoutEffect(() => {
+    const dot = pillDotRef.current
+    if (mounted || !modoIaActivo || !dot || prefersReducedMotion()) return undefined
+    const anim = animate(dot, {
+      scale: [1, 1.45, 1],
+      opacity: [0.65, 1, 0.65],
+      duration: 1800,
+      loop: true,
+      ease: EASE.sine,
+    })
+    return () => {
+      try {
+        anim.revert()
+      } catch {
+        // ignore
+      }
+    }
+  }, [mounted, modoIaActivo])
+
+  // Animate ONLY newly appended messages (existing items never re-animate).
+  useLayoutEffect(() => {
+    const prev = prevCountRef.current
+    prevCountRef.current = mensajes.length
+    if (!mounted || mensajes.length <= prev || prefersReducedMotion()) return undefined
+    const box = chatBoxRef.current
+    if (!box) return undefined
+    const allNodes = box.querySelectorAll('[data-chat-msg]')
+    const newNodes = Array.from(allNodes).slice(prev)
+    if (!newNodes.length) return undefined
+    const anim = animate(newNodes, {
+      opacity: [0, 1],
+      translateY: [10, 0],
+      scale: [0.98, 1],
+      delay: stagger(35),
+      duration: DURATION.fast,
+      ease: EASE.out,
+      onComplete: utils.cleanInlineStyles,
+    })
+    return () => {
+      try {
+        anim.revert()
+      } catch {
+        // ignore
+      }
+    }
+  }, [mensajes.length, mounted])
+
+  useStagger(
+    initChipsRef,
+    'button',
+    { y: 6, step: 35, duration: DURATION.fast, ease: EASE.out, enabled: mounted && abierto && !tieneConversacion },
+    [mounted, abierto, tieneConversacion, seccionActual]
+  )
+
+  useStagger(
+    followChipsRef,
+    'button',
+    { x: 6, y: 0, step: 35, duration: DURATION.fast, ease: EASE.out, enabled: mounted && abierto && tieneConversacion },
+    [mounted, abierto, tieneConversacion]
+  )
+
+  useEntrance(
+    confirmRef,
+    { y: 6, duration: DURATION.fast, ease: EASE.out, enabled: confirmarLimpiar },
+    [confirmarLimpiar]
+  )
 
   function alternarAncho() {
     const siguiente = !expandido
@@ -400,19 +531,21 @@ export default function AsistenteDrawer({
     }
   }
 
-  if (!abierto) {
+  if (!mounted) {
     return (
       <button
+        ref={pillRef}
         type="button"
         onClick={onToggle}
         aria-label="Abrir asistente educativo"
         aria-expanded={false}
-        className="fixed bottom-5 right-5 z-40 bg-moss-900 hover:bg-moss-800 text-paper shadow-lg border border-moss-700/60 rounded-full px-4 py-2.5 flex items-center gap-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+        className="fixed bottom-5 right-5 z-40 bg-moss-900 hover:bg-moss-800 text-paper shadow-lg border border-moss-700/60 rounded-full px-4 py-2.5 flex items-center gap-2.5 transition-[color,background-color,transform] duration-150 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
       >
         <Sparkles size={16} className="text-ochre shrink-0" aria-hidden="true" />
         <span className="text-sm font-medium">Asistente</span>
         {modoIaActivo && (
           <span
+            ref={pillDotRef}
             className="w-2 h-2 rounded-full bg-ochre shrink-0"
             title="IA activa"
             aria-hidden="true"
@@ -426,15 +559,17 @@ export default function AsistenteDrawer({
     <>
       {/* Scrim sutil solo en móvil/tablet; en escritorio no bloquea el espacio de trabajo */}
       <div
+        ref={scrimRef}
         aria-hidden="true"
         onClick={onCerrar}
         className="fixed inset-0 z-30 bg-ink/25 lg:hidden"
       />
 
       <aside
+        ref={drawerRef}
         role="complementary"
         aria-label="Asistente educativo"
-        className={`fixed inset-y-0 right-0 z-40 w-full flex flex-col bg-surface border-l border-line shadow-2xl transition-all ${
+        className={`fixed inset-y-0 right-0 z-40 w-full flex flex-col bg-surface border-l border-line shadow-2xl transition-[width] duration-200 ${
           expandido ? 'sm:w-[560px]' : 'sm:w-[420px]'
         }`}
       >
@@ -547,8 +682,13 @@ export default function AsistenteDrawer({
           ))}
 
           {cargando && (
-            <div className="self-start bg-paper border border-line rounded-lg px-3.5 py-2.5">
-              <Spinner label="Escribiendo..." size="sm" />
+            <div
+              role="status"
+              aria-live="polite"
+              className="self-start bg-paper border border-line rounded-lg px-3.5 py-2.5 inline-flex items-center gap-2.5 text-xs text-ink-muted"
+            >
+              <TypingDots dotClassName="bg-moss-500" />
+              <span>Escribiendo...</span>
             </div>
           )}
         </div>
@@ -559,7 +699,7 @@ export default function AsistenteDrawer({
             <span className="text-[11px] font-medium text-ink-muted">
               Sugerencias para {seccionTitulo || 'esta sección'}
             </span>
-            <div className="flex flex-wrap gap-1.5">
+            <div ref={initChipsRef} className="flex flex-wrap gap-1.5">
               {sugerenciasIniciales.map((texto) => (
                 <Chip
                   key={texto}
@@ -576,7 +716,7 @@ export default function AsistenteDrawer({
 
         {/* Confirmación inline de nueva conversación */}
         {confirmarLimpiar && (
-          <div className="border-t border-line bg-ochre-50 px-4 py-2.5 flex flex-col gap-2 text-xs text-ink shrink-0">
+          <div ref={confirmRef} className="border-t border-line bg-ochre-50 px-4 py-2.5 flex flex-col gap-2 text-xs text-ink shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span>¿Iniciar una conversación nueva? Se reiniciará la memoria del asistente.</span>
               <span className="flex items-center gap-2">
@@ -606,7 +746,7 @@ export default function AsistenteDrawer({
 
         {/* Acciones rápidas de seguimiento */}
         {tieneConversacion && (
-          <div className="border-t border-line bg-paper/50 px-4 py-2 flex items-center gap-1.5 overflow-x-auto shrink-0">
+          <div ref={followChipsRef} className="border-t border-line bg-paper/50 px-4 py-2 flex items-center gap-1.5 overflow-x-auto shrink-0">
             <span className="text-[11px] font-medium text-ink-muted mr-0.5 shrink-0">Seguir:</span>
             {sugerenciasSeguimiento.map((item) => (
               <Chip
@@ -657,7 +797,7 @@ export default function AsistenteDrawer({
 function DrawerMessageBubble({ msg }) {
   if (msg.tipo === 'user') {
     return (
-      <div className="flex flex-col items-end self-end max-w-[88%]">
+      <div data-chat-msg="" className="flex flex-col items-end self-end max-w-[88%]">
         <div className="px-3.5 py-2.5 rounded-lg text-sm leading-relaxed break-words whitespace-pre-wrap bg-moss-900 text-paper">
           {msg.texto}
         </div>
@@ -667,7 +807,7 @@ function DrawerMessageBubble({ msg }) {
 
   if (msg.tipo === 'error') {
     return (
-      <div className="flex flex-col items-start self-start max-w-[88%]">
+      <div data-chat-msg="" className="flex flex-col items-start self-start max-w-[88%]">
         <div className="px-3.5 py-2.5 rounded-lg text-sm leading-relaxed break-words whitespace-pre-wrap bg-danger-50 border border-danger/30 text-danger-700">
           <X size={13} className="inline mr-1" />
           {msg.texto}
@@ -677,7 +817,7 @@ function DrawerMessageBubble({ msg }) {
   }
 
   return (
-    <div className="flex flex-col items-start self-start gap-1 max-w-[90%]">
+    <div data-chat-msg="" className="flex flex-col items-start self-start gap-1 max-w-[90%]">
       <div className="px-3.5 py-2.5 rounded-lg text-sm leading-relaxed break-words whitespace-pre-wrap bg-paper border border-line text-ink">
         {msg.texto}
       </div>

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, CheckCircle2, Clock, Copy, Eye, Pencil, Plus, Tag, Trash2, X } from 'lucide-react'
 import { API_BASE, fetchConSesion, formatearFecha, mensajeDeError } from '../api.js'
 import { MATERIAS_COMUNES, plural } from '../formatters.js'
 import { LETRAS_OPCION } from '../hooks.js'
+import { animate, DURATION, EASE, prefersReducedMotion, pulseElement, useEntrance, utils } from '../motion.js'
 import Spinner from './Spinner.jsx'
 import {
   Badge,
@@ -230,6 +231,9 @@ export default function CuestionariosTab({ sesion, onSesionExpirada, onDirtyChan
 }
 
 function VistaPrevia({ cuestionario, ocupado, onVolver, onEditar, onDuplicar }) {
+  const rootRef = useRef(null)
+  useEntrance(rootRef, { y: 10, duration: DURATION.normal, ease: EASE.out }, [cuestionario.id])
+
   const preguntas = cuestionario.preguntas || []
   const metaTexto = [
     plural(preguntas.length, 'pregunta', 'preguntas'),
@@ -239,7 +243,7 @@ function VistaPrevia({ cuestionario, ocupado, onVolver, onEditar, onDuplicar }) 
     .join(' · ')
 
   return (
-    <div className="flex flex-col gap-6 max-w-3xl">
+    <div ref={rootRef} className="flex flex-col gap-6 max-w-3xl">
       <SubViewHeader
         backLabel="Volver a cuestionarios"
         onBack={onVolver}
@@ -325,6 +329,9 @@ function ListaCuestionarios({
   const [ocupadoId, setOcupadoId] = useState(null)
   const [busqueda, setBusqueda] = useState('')
   const [materiaFiltro, setMateriaFiltro] = useState('')
+  const listRootRef = useRef(null)
+
+  useEntrance(listRootRef, { y: 8, duration: DURATION.fast, ease: EASE.out }, [])
 
   const materiasDisponibles = useMemo(() => {
     if (!lista) return []
@@ -369,7 +376,7 @@ function ListaCuestionarios({
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <div ref={listRootRef} className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-ink-muted max-w-prose">
           Crea cuestionarios con preguntas de opción múltiple y úsalos en tus juegos en vivo. Los ejemplos son de solo
@@ -526,6 +533,12 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
   const [confirmarSalida, setConfirmarSalida] = useState(false)
   const [confirmarBorrarPreguntaClave, setConfirmarBorrarPreguntaClave] = useState(null)
   const arribaRef = useRef(null)
+  const editorRootRef = useRef(null)
+  const readinessBarRef = useRef(null)
+  const readinessInitRef = useRef(false)
+  const knownKeysRef = useRef(new Set(inicial.form.preguntas.map((p) => p.clave)))
+
+  useEntrance(editorRootRef, { y: 10, duration: DURATION.normal, ease: EASE.out }, [])
 
   const sucio = JSON.stringify(haciaApi(form)) !== base
 
@@ -541,6 +554,64 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
     [form.preguntas]
   )
   const duracionEstimadaMin = Math.max(1, Math.ceil((form.preguntas.length * 25) / 60))
+
+  // Smooth readiness progress bar scaleX animation.
+  useLayoutEffect(() => {
+    const bar = readinessBarRef.current
+    if (!bar) return undefined
+    const targetScale = progresoPct / 100
+    if (!readinessInitRef.current || prefersReducedMotion()) {
+      readinessInitRef.current = true
+      utils.set(bar, { scaleX: targetScale })
+      return undefined
+    }
+    const anim = animate(bar, {
+      scaleX: targetScale,
+      duration: DURATION.normal,
+      ease: EASE.out,
+    })
+    return () => {
+      try {
+        anim.cancel()
+      } catch {
+        // ignore
+      }
+    }
+  }, [progresoPct])
+
+  // Slide-in animation only for newly added / duplicated question cards.
+  useLayoutEffect(() => {
+    const nuevos = []
+    for (const p of form.preguntas) {
+      if (!knownKeysRef.current.has(p.clave)) {
+        knownKeysRef.current.add(p.clave)
+        nuevos.push(p.clave)
+      }
+    }
+    if (!nuevos.length || prefersReducedMotion()) return undefined
+    const root = editorRootRef.current
+    if (!root) return undefined
+    const nodes = []
+    root.querySelectorAll('[data-pregunta-clave]').forEach((el) => {
+      if (nuevos.includes(el.getAttribute('data-pregunta-clave'))) nodes.push(el)
+    })
+    if (!nodes.length) return undefined
+    const anim = animate(nodes, {
+      opacity: [0, 1],
+      translateY: [14, 0],
+      scale: [0.985, 1],
+      duration: DURATION.normal,
+      ease: EASE.out,
+      onComplete: utils.cleanInlineStyles,
+    })
+    return () => {
+      try {
+        anim.revert()
+      } catch {
+        // ignore
+      }
+    }
+  }, [form.preguntas])
 
   function campo(nombre) {
     return (event) => setForm((f) => ({ ...f, [nombre]: event.target.value }))
@@ -583,7 +654,10 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
   }
 
   function irAPregunta(indice) {
-    document.getElementById(`pregunta-${indice}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    const el = document.getElementById(`pregunta-${indice}`)
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    pulseElement(el, { scale: 1.012, duration: 280 })
   }
 
   function agregarPregunta() {
@@ -629,13 +703,19 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
   }
 
   function mover(indice, delta) {
+    const destino = indice + delta
+    if (destino < 0 || destino >= form.preguntas.length) return
     setForm((f) => {
-      const destino = indice + delta
-      if (destino < 0 || destino >= f.preguntas.length) return f
+      const target = indice + delta
+      if (target < 0 || target >= f.preguntas.length) return f
       const preguntas = [...f.preguntas]
-      ;[preguntas[indice], preguntas[destino]] = [preguntas[destino], preguntas[indice]]
+      ;[preguntas[indice], preguntas[target]] = [preguntas[target], preguntas[indice]]
       return { ...f, preguntas }
     })
+    setTimeout(() => {
+      const el = document.getElementById(`pregunta-${destino}`)
+      if (el) pulseElement(el, { scale: 1.012, duration: 280 })
+    }, 30)
   }
 
   async function guardar(event) {
@@ -682,7 +762,7 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
   }
 
   return (
-    <form onSubmit={guardar} noValidate className="flex flex-col gap-6">
+    <form ref={editorRootRef} onSubmit={guardar} noValidate className="flex flex-col gap-6">
       <div ref={arribaRef} className="scroll-mt-6">
         <SubViewHeader
           backLabel="Volver a cuestionarios"
@@ -760,10 +840,9 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
                 </div>
                 <div className="h-2 w-full rounded-full bg-paper border border-line overflow-hidden">
                   <div
-                    className={`h-full transition-[width] duration-300 ${
-                      progresoPct === 100 ? 'bg-moss-500' : 'bg-ochre'
-                    }`}
-                    style={{ width: `${progresoPct}%` }}
+                    ref={readinessBarRef}
+                    className={`h-full w-full transition-colors ${progresoPct === 100 ? 'bg-moss-500' : 'bg-ochre'}`}
+                    style={{ transformOrigin: 'left' }}
                   />
                 </div>
               </div>
@@ -930,6 +1009,7 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
                 <div
                   key={p.clave}
                   id={`pregunta-${i}`}
+                  data-pregunta-clave={p.clave}
                   className={`scroll-mt-6 bg-surface border border-line border-l-4 rounded-lg ${
                     completa ? 'border-l-moss-600' : 'border-l-ochre'
                   }`}

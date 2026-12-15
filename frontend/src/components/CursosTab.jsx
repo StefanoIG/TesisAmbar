@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Calendar, Check, CheckCircle2, KeyRound, Plus, RefreshCw, RotateCcw, Star, X } from 'lucide-react'
 import { enviarJson, formatearFecha, pedirJson } from '../api.js'
 import { etiquetaRol } from '../formatters.js'
+import { DURATION, EASE, popElement, pulseElement, useEntrance } from '../motion.js'
 import Spinner from './Spinner.jsx'
 import ProgresoPanel from './ProgresoPanel.jsx'
 import CargaEstudiantes from './CargaEstudiantes.jsx'
@@ -112,6 +113,9 @@ function ListaCursos({ sesion, onSesionExpirada, onNuevo, onEditar, onAbrir }) {
   const [archivados, setArchivados] = useState(false)
   const [confirmando, setConfirmando] = useState(null)
   const [ocupadoId, setOcupadoId] = useState(null)
+  const rootRef = useRef(null)
+
+  useEntrance(rootRef, { y: 8, duration: DURATION.fast, ease: EASE.out }, [])
 
   useEffect(() => {
     let cancelado = false
@@ -172,7 +176,7 @@ function ListaCursos({ sesion, onSesionExpirada, onNuevo, onEditar, onAbrir }) {
   }
 
   return (
-    <div className="flex flex-col gap-5">
+    <div ref={rootRef} className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="inline-flex items-center gap-2.5 rounded-lg border border-line bg-surface px-3 py-1.5">
@@ -364,6 +368,27 @@ function FormCurso({ curso, sesion, onSesionExpirada, onListo, onCancelar }) {
   const [docentes, setDocentes] = useState([])
   const [error, setError] = useState('')
   const [enviando, setEnviando] = useState(false)
+  const formRootRef = useRef(null)
+  const previewRef = useRef(null)
+  const previewMountedRef = useRef(false)
+
+  useEntrance(formRootRef, { y: 10, duration: DURATION.normal, ease: EASE.out }, [])
+
+  useEffect(() => {
+    if (!previewRef.current) return undefined
+    if (!previewMountedRef.current) {
+      previewMountedRef.current = true
+      return undefined
+    }
+    const anim = pulseElement(previewRef.current, { scale: 1.012, duration: 240 })
+    return () => {
+      try {
+        anim?.revert?.()
+      } catch {
+        // ignore
+      }
+    }
+  }, [paralelo, modoPeriodo, periodoId, docenteId])
 
   useEffect(() => {
     let cancelado = false
@@ -479,7 +504,7 @@ function FormCurso({ curso, sesion, onSesionExpirada, onListo, onCancelar }) {
   })()
 
   return (
-    <div className="flex flex-col gap-6">
+    <div ref={formRootRef} className="flex flex-col gap-6">
       <SubViewHeader
         backLabel="Volver a cursos"
         onBack={onCancelar}
@@ -738,7 +763,7 @@ function FormCurso({ curso, sesion, onSesionExpirada, onListo, onCancelar }) {
 
         {/* Live Student-View Course Preview Card */}
         <aside className="lg:col-span-5 lg:sticky lg:top-6">
-          <div className="bg-surface border border-line rounded-lg overflow-hidden">
+          <div ref={previewRef} className="bg-surface border border-line rounded-lg overflow-hidden">
             <div className="h-1 bg-ochre" />
             <div className="bg-moss-900 text-paper px-6 py-5 flex flex-col gap-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -816,6 +841,31 @@ function DetalleCurso({ id, sesion, onSesionExpirada, onVolver, onCredencialesPe
   const [claveTemporal, setClaveTemporal] = useState(null) // { nombre, usuario, password_temporal }
   const [seleccionado, setSeleccionado] = useState(null)
   const progresoRef = useRef(null)
+  const detailRef = useRef(null)
+  const codigoRef = useRef(null)
+
+  useEntrance(detailRef, { y: 10, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(curso && estudiantes) }, [
+    Boolean(curso && estudiantes),
+    id,
+  ])
+
+  useLayoutEffect(() => {
+    if (!curso?.codigo_inscripcion || !codigoRef.current) return undefined
+    const anim = popElement(codigoRef.current, { fromScale: 0.9, withOpacity: true })
+    return () => {
+      try {
+        anim?.revert()
+      } catch {
+        // ignore
+      }
+    }
+  }, [curso?.codigo_inscripcion])
+
+  useEntrance(
+    progresoRef,
+    { y: 12, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(seleccionado) },
+    [seleccionado?.student_id]
+  )
 
   const cargar = useCallback(async () => {
     try {
@@ -928,7 +978,7 @@ function DetalleCurso({ id, sesion, onSesionExpirada, onVolver, onCredencialesPe
       .join(' · ') || 'Sin paralelo ni período'
 
   return (
-    <div className="flex flex-col gap-6">
+    <div ref={detailRef} className="flex flex-col gap-6">
       <SubViewHeader
         backLabel="Volver a cursos"
         onBack={onVolver}
@@ -940,7 +990,9 @@ function DetalleCurso({ id, sesion, onSesionExpirada, onVolver, onCredencialesPe
       <Card bodyClassName="px-6 py-5 gap-2">
         <p className="text-xs font-medium text-ink-muted uppercase tracking-wide">Código de inscripción</p>
         <div className="flex flex-wrap items-center gap-3">
-          <span className={`${CODIGO} text-4xl md:text-5xl font-medium text-ink`}>{curso.codigo_inscripcion}</span>
+          <span ref={codigoRef} className={`${CODIGO} text-4xl md:text-5xl font-medium text-ink inline-block`}>
+            {curso.codigo_inscripcion}
+          </span>
           <CopyButton texto={curso.codigo_inscripcion} label="Copiar código de inscripción" />
           {confirmaCodigo ? (
             <span className="inline-flex flex-wrap items-center gap-2">

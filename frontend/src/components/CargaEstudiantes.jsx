@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, KeyRound, Upload } from 'lucide-react'
 import { API_BASE, descargarArchivo, fetchConSesion, mensajeDeError } from '../api.js'
+import { animate, DURATION, EASE, prefersReducedMotion, useEntrance } from '../motion.js'
 import Spinner from './Spinner.jsx'
 import StatTile from './StatTile.jsx'
 import { Badge, Button, Card, FOCUS_RING, Notice, Table, THead, Th, TBody, Tr, Td } from './ui'
@@ -35,6 +36,28 @@ export default function CargaEstudiantes({ curso, sesion, onSesionExpirada, onPr
   const [credBajando, setCredBajando] = useState(false)
   const [credDescargadas, setCredDescargadas] = useState(false)
   const [credError, setCredError] = useState('')
+  const uploadIconRef = useRef(null)
+  const resultadoRef = useRef(null)
+
+  useLayoutEffect(() => {
+    const icon = uploadIconRef.current
+    if (!icon || prefersReducedMotion()) return undefined
+    const anim = animate(icon, {
+      translateY: arrastrando ? -5 : 0,
+      scale: arrastrando ? 1.15 : 1,
+      duration: DURATION.fast,
+      ease: EASE.out,
+    })
+    return () => {
+      try {
+        anim.cancel()
+      } catch {
+        // ignore
+      }
+    }
+  }, [arrastrando])
+
+  useEntrance(resultadoRef, { y: 12, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(resultado) }, [resultado])
 
   const credencialesPendientes = Boolean(resultado?.credenciales_id && !credDescargadas)
 
@@ -197,7 +220,9 @@ export default function CargaEstudiantes({ curso, sesion, onSesionExpirada, onPr
               : 'border-line-strong bg-paper'
         }`}
       >
-        <Upload size={20} className="text-ink-faint" />
+        <span ref={uploadIconRef} className="inline-flex">
+          <Upload size={20} className={arrastrando ? 'text-moss-600' : 'text-ink-faint'} />
+        </span>
         <p className="text-sm text-ink">
           {archivo ? (
             <>
@@ -241,7 +266,7 @@ export default function CargaEstudiantes({ curso, sesion, onSesionExpirada, onPr
       {error && <Notice tone="danger">{error}</Notice>}
 
       {resultado && (
-        <section className="flex flex-col gap-4" aria-label="Resultado de la carga">
+        <section ref={resultadoRef} className="flex flex-col gap-4" aria-label="Resultado de la carga">
           <h4 className="text-base font-semibold text-ink">Resultado de la carga</h4>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <StatTile label="Creados" value={resultado.creados} />

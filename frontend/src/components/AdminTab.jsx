@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { API_BASE, enviarJson, fetchConSesion, formatearFecha, mensajeDeError, pedirJson } from '../api.js'
 import { PROVEEDORES_IA, etiquetaRol, plural } from '../formatters.js'
+import { DURATION, EASE, pulseElement, useEntrance, useStagger } from '../motion.js'
 import Spinner from './Spinner.jsx'
 import SubNav from './SubNav.jsx'
 import IntegracionesPanel from './IntegracionesPanel.jsx'
@@ -129,6 +130,16 @@ function rangoFechasTexto(inicio, fin) {
   if (a) return `Desde ${a}`
   if (b) return `Hasta ${b}`
   return 'Sin fechas definidas'
+}
+
+function AdminSectionStage({ children }) {
+  const ref = useRef(null)
+  useEntrance(ref, { y: 8, duration: DURATION.fast, ease: EASE.out }, [])
+  return (
+    <div ref={ref} className="flex flex-col gap-6">
+      {children}
+    </div>
+  )
 }
 
 export default function AdminTab({ sesion, onSesionExpirada, onAbrirAsistente, onLlmConfigGuardada }) {
@@ -403,11 +414,30 @@ export default function AdminTab({ sesion, onSesionExpirada, onAbrirAsistente, o
   const rolSeleccionadoMeta = ROLES_STAFF.find((r) => r.id === role) || ROLES_STAFF[0]
   const passwordLista = password.length >= 6
   const usuarioLimpio = username.trim()
+  const staffPreviewRef = useRef(null)
+  const staffPreviewMountedRef = useRef(false)
+
+  useEffect(() => {
+    if (seccionActiva !== 'docentes' || !staffPreviewRef.current) return undefined
+    if (!staffPreviewMountedRef.current) {
+      staffPreviewMountedRef.current = true
+      return undefined
+    }
+    const anim = pulseElement(staffPreviewRef.current, { scale: 1.012, duration: 240 })
+    return () => {
+      try {
+        anim?.revert?.()
+      } catch {
+        // ignore
+      }
+    }
+  }, [role, passwordLista, seccionActiva])
 
   return (
     <div className="flex flex-col gap-6">
       <SubNav secciones={SECCIONES} activa={seccionActiva} onChange={setSeccionActiva} />
 
+      <AdminSectionStage key={seccionActiva}>
       {seccionActiva === 'docentes' && (
         <>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -505,7 +535,7 @@ export default function AdminTab({ sesion, onSesionExpirada, onAbrirAsistente, o
             </Card>
 
             <aside className="lg:col-span-5 lg:sticky lg:top-6">
-              <div className="bg-surface border border-line rounded-lg overflow-hidden">
+              <div ref={staffPreviewRef} className="bg-surface border border-line rounded-lg overflow-hidden">
                 <div className={`h-1 ${role === 'admin' ? 'bg-ochre' : 'bg-moss-400'}`} />
                 <div className="bg-moss-900 text-paper px-6 py-5 flex flex-col gap-4">
                   <div className="flex items-center justify-between gap-2">
@@ -984,6 +1014,7 @@ export default function AdminTab({ sesion, onSesionExpirada, onAbrirAsistente, o
           </Card>
         </>
       )}
+      </AdminSectionStage>
     </div>
   )
 }
@@ -1001,6 +1032,32 @@ function SeccionPeriodos({ sesion, onSesionExpirada }) {
   const [confirmarCerrarId, setConfirmarCerrarId] = useState(null)
   const [ocupadoId, setOcupadoId] = useState(null)
   const formRef = useRef(null)
+  const periodoPreviewRef = useRef(null)
+  const periodoPreviewMountedRef = useRef(false)
+  const periodosListRef = useRef(null)
+
+  useEffect(() => {
+    if (!periodoPreviewRef.current) return undefined
+    if (!periodoPreviewMountedRef.current) {
+      periodoPreviewMountedRef.current = true
+      return undefined
+    }
+    const anim = pulseElement(periodoPreviewRef.current, { scale: 1.012, duration: 240 })
+    return () => {
+      try {
+        anim?.revert?.()
+      } catch {
+        // ignore
+      }
+    }
+  }, [esVigente, fechaInicio, fechaFin, editando?.id])
+
+  useStagger(
+    periodosListRef,
+    '[data-periodo-card]',
+    { y: 10, step: 45, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(periodos?.length) },
+    [periodos?.length]
+  )
 
   const presetsCiclo = useMemo(() => {
     const anio = new Date().getFullYear()
@@ -1216,7 +1273,7 @@ function SeccionPeriodos({ sesion, onSesionExpirada }) {
         </Card>
 
         <aside className="lg:col-span-5 lg:sticky lg:top-6">
-          <div className="bg-surface border border-line rounded-lg overflow-hidden">
+          <div ref={periodoPreviewRef} className="bg-surface border border-line rounded-lg overflow-hidden">
             <div className="h-1 bg-ochre" />
             <div className="bg-moss-900 text-paper px-6 py-5 flex flex-col gap-4">
               <div className="flex items-center justify-between gap-2">
@@ -1274,13 +1331,14 @@ function SeccionPeriodos({ sesion, onSesionExpirada }) {
           <EmptyState title="No hay períodos académicos">Crea el primer ciclo arriba para empezar a organizar tus cursos.</EmptyState>
         )}
         {periodos && periodos.length > 0 && (
-          <div className="flex flex-col gap-3">
+          <div ref={periodosListRef} className="flex flex-col gap-3">
             {periodos.map((p) => {
               const ocupado = ocupadoId === p.id
               const esEditando = editando?.id === p.id
               return (
                 <div
                   key={p.id}
+                  data-periodo-card=""
                   className={`rounded-lg border px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors ${
                     esEditando
                       ? 'border-ochre/60 bg-ochre-50/50'

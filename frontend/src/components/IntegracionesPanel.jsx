@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ChevronDown, ChevronRight, KeyRound } from 'lucide-react'
 import { API_BASE, enviarJson, formatearFecha, pedirJson } from '../api.js'
+import { DURATION, EASE, useEntrance, useStagger } from '../motion.js'
 import Spinner from './Spinner.jsx'
 import { Badge, Button, Card, Chip, CopyButton, EmptyState, Field, FormFooter, Input, Notice, Switch, Table, THead, Th, TBody, Tr, Td } from './ui'
 
@@ -27,6 +28,14 @@ function Plataformas({ sesion, onSesionExpirada }) {
   const [lista, setLista] = useState(null)
   const [error, setError] = useState('')
   const [guardando, setGuardando] = useState(null)
+  const listRef = useRef(null)
+
+  useStagger(
+    listRef,
+    '[data-plataforma-card]',
+    { y: 10, step: 55, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(lista?.length) },
+    [lista?.length]
+  )
 
   const cargar = useCallback(async () => {
     try {
@@ -56,10 +65,12 @@ function Plataformas({ sesion, onSesionExpirada }) {
 
   if (!lista && !error) return <Spinner label="Cargando integraciones..." />
   return (
-    <div className="flex flex-col gap-4">
+    <div ref={listRef} className="flex flex-col gap-4">
       {error && <Notice tone="danger">{error}</Notice>}
       {lista?.map((p) => (
-        <TarjetaPlataforma key={p.plataforma} p={p} guardando={guardando === p.plataforma} onCambiar={(v) => cambiar(p.plataforma, v)} />
+        <div key={p.plataforma} data-plataforma-card="">
+          <TarjetaPlataforma p={p} guardando={guardando === p.plataforma} onCambiar={(v) => cambiar(p.plataforma, v)} />
+        </div>
       ))}
     </div>
   )
@@ -67,9 +78,12 @@ function Plataformas({ sesion, onSesionExpirada }) {
 
 function TarjetaPlataforma({ p, guardando, onCambiar }) {
   const [abierto, setAbierto] = useState(false)
+  const jsonRef = useRef(null)
   const origen = API_BASE || (typeof window !== 'undefined' ? window.location.origin : '')
   const url = `${origen}${p.endpoint}`
   const Chevron = abierto ? ChevronDown : ChevronRight
+
+  useEntrance(jsonRef, { y: 6, duration: DURATION.fast, ease: EASE.out, enabled: abierto }, [abierto])
   return (
     <Card bodyClassName="px-6 py-5 gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -109,7 +123,7 @@ function TarjetaPlataforma({ p, guardando, onCambiar }) {
           Ver estructura de datos esperada (JSON)
         </button>
         {abierto && (
-          <pre className="mt-2 font-mono text-xs bg-paper border border-line rounded-lg p-4 overflow-x-auto">
+          <pre ref={jsonRef} className="mt-2 font-mono text-xs bg-paper border border-line rounded-lg p-4 overflow-x-auto">
             {JSON.stringify(p.formato_payload, null, 2)}
           </pre>
         )}
@@ -135,6 +149,9 @@ function Tokens({ sesion, onSesionExpirada }) {
   const [generado, setGenerado] = useState(null)
   const [confirmando, setConfirmando] = useState(null)
   const [revocandoId, setRevocandoId] = useState(null)
+  const generadoRef = useRef(null)
+
+  useEntrance(generadoRef, { y: 8, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(generado) }, [generado])
 
   const cargar = useCallback(async () => {
     try {
@@ -225,7 +242,7 @@ function Tokens({ sesion, onSesionExpirada }) {
       </form>
 
       {generado && (
-        <div className="border border-ochre/40 bg-ochre-50 rounded-lg p-4 flex flex-col gap-3" role="status">
+        <div ref={generadoRef} className="border border-ochre/40 bg-ochre-50 rounded-lg p-4 flex flex-col gap-3" role="status">
           <p className="text-sm font-medium text-ink">Token «{generado.label}» generado</p>
           <div className="flex flex-wrap items-center gap-2">
             <code className="font-mono text-xs bg-surface border border-line rounded-md px-2.5 py-1.5 break-all">{generado.token}</code>

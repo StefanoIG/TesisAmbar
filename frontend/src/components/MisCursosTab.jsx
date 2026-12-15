@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { BookOpen } from 'lucide-react'
 import { enviarJson, formatearFecha, pedirJson } from '../api.js'
+import { DURATION, EASE, useStagger } from '../motion.js'
 import Spinner from './Spinner.jsx'
 import { Badge, Button, Card, EmptyState, Field, FormFooter, Input, Notice, Table, THead, Th, TBody, Tr, Td } from './ui'
 
@@ -10,6 +11,14 @@ export default function MisCursosTab({ sesion, onSesionExpirada }) {
   const [codigo, setCodigo] = useState('')
   const [enviando, setEnviando] = useState(false)
   const [msg, setMsg] = useState(null)
+  const tbodyRef = useRef(null)
+
+  useStagger(
+    tbodyRef,
+    '[data-curso-row]',
+    { y: 8, step: 40, duration: DURATION.fast, ease: EASE.out, enabled: Boolean(cursos?.length) },
+    [cursos?.length]
+  )
 
   const cargar = useCallback(async () => {
     try {
@@ -97,9 +106,9 @@ export default function MisCursosTab({ sesion, onSesionExpirada }) {
               <Th>Matrícula</Th>
               <Th>Estado</Th>
             </THead>
-            <TBody>
+            <TBody ref={tbodyRef}>
               {cursos.map((c) => (
-                <Tr key={c.id}>
+                <Tr key={c.id} data-curso-row="">
                   <Td className="font-medium">{c.nombre}</Td>
                   <Td>{c.paralelo || '--'}</Td>
                   <Td>{c.periodo || '--'}</Td>
