@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { autenticar } from '../api.js'
+import { DURATION, EASE, shakeElement, useStagger } from '../motion.js'
 import SubNav from './SubNav.jsx'
 import { Button, Field, Input, Notice, PasswordInput } from './ui'
 
@@ -34,9 +35,19 @@ export default function AuthCard({ onSesion, className = '' }) {
   const [tocados, setTocados] = useState({})
   const [error, setError] = useState('')
   const [enviando, setEnviando] = useState(false)
+  const cardRef = useRef(null)
+  const formRef = useRef(null)
 
   const errores = validar(modo, valores)
   const mostrar = (campo) => (tocados[campo] ? errores[campo] : undefined)
+  const esRegistro = modo === 'registro'
+
+  useStagger(
+    formRef,
+    '[data-register-field]',
+    { y: 8, step: 45, duration: DURATION.fast, ease: EASE.out, enabled: esRegistro },
+    [esRegistro]
+  )
 
   function cambiar(campo) {
     return (event) => setValores((prev) => ({ ...prev, [campo]: event.target.value }))
@@ -56,6 +67,7 @@ export default function AuthCard({ onSesion, className = '' }) {
     setError('')
     if (Object.keys(errores).length > 0) {
       setTocados({ nombre: true, usuario: true, password: true, confirmar: true })
+      shakeElement(cardRef.current, { distance: 5 })
       return
     }
     setEnviando(true)
@@ -70,28 +82,29 @@ export default function AuthCard({ onSesion, className = '' }) {
       onSesion(sesion)
     } catch (err) {
       setError(err.message)
+      shakeElement(cardRef.current, { distance: 5 })
     } finally {
       setEnviando(false)
     }
   }
 
-  const esRegistro = modo === 'registro'
-
   return (
-    <div className={`bg-surface border border-line rounded-lg p-6 flex flex-col gap-5 ${className}`}>
+    <div ref={cardRef} className={`bg-surface border border-line rounded-lg p-6 flex flex-col gap-5 ${className}`}>
       <SubNav secciones={MODOS} activa={modo} onChange={cambiarModo} />
 
-      <form onSubmit={enviar} noValidate className="flex flex-col gap-4">
+      <form ref={formRef} onSubmit={enviar} noValidate className="flex flex-col gap-4">
         {esRegistro && (
-          <Field label="Nombre" error={mostrar('nombre')}>
-            <Input
-              type="text"
-              autoComplete="name"
-              value={valores.nombre}
-              onChange={cambiar('nombre')}
-              onBlur={tocar('nombre')}
-            />
-          </Field>
+          <div data-register-field="">
+            <Field label="Nombre" error={mostrar('nombre')}>
+              <Input
+                type="text"
+                autoComplete="name"
+                value={valores.nombre}
+                onChange={cambiar('nombre')}
+                onBlur={tocar('nombre')}
+              />
+            </Field>
+          </div>
         )}
         <Field
           label="Usuario"
@@ -116,28 +129,32 @@ export default function AuthCard({ onSesion, className = '' }) {
           />
         </Field>
         {esRegistro && (
-          <Field label="Confirmar contraseña" error={mostrar('confirmar')}>
-            <PasswordInput
-              autoComplete="new-password"
-              value={valores.confirmar}
-              onChange={cambiar('confirmar')}
-              onBlur={tocar('confirmar')}
-            />
-          </Field>
+          <div data-register-field="">
+            <Field label="Confirmar contraseña" error={mostrar('confirmar')}>
+              <PasswordInput
+                autoComplete="new-password"
+                value={valores.confirmar}
+                onChange={cambiar('confirmar')}
+                onBlur={tocar('confirmar')}
+              />
+            </Field>
+          </div>
         )}
         {esRegistro && (
-          <Field label="Código de curso (opcional)" help="Si tu docente te dio un código, te matriculamos al crear la cuenta.">
-            <Input
-              type="text"
-              autoComplete="off"
-              autoCapitalize="characters"
-              maxLength={6}
-              placeholder="Ej. ABC123"
-              value={valores.codigoCurso}
-              onChange={cambiar('codigoCurso')}
-              className="font-display tracking-widest uppercase"
-            />
-          </Field>
+          <div data-register-field="">
+            <Field label="Código de curso (opcional)" help="Si tu docente te dio un código, te matriculamos al crear la cuenta.">
+              <Input
+                type="text"
+                autoComplete="off"
+                autoCapitalize="characters"
+                maxLength={6}
+                placeholder="Ej. ABC123"
+                value={valores.codigoCurso}
+                onChange={cambiar('codigoCurso')}
+                className="font-display tracking-widest uppercase"
+              />
+            </Field>
+          </div>
         )}
         {error && <Notice tone="danger">{error}</Notice>}
         <Button type="submit" size="lg" full disabled={enviando}>

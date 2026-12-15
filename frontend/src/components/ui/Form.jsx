@@ -1,5 +1,6 @@
-import { Children, cloneElement, isValidElement, useId, useState } from 'react'
+import { Children, cloneElement, isValidElement, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Eye, EyeOff } from 'lucide-react'
+import { animate, DURATION, EASE, prefersReducedMotion, shakeElement, utils } from '../../motion.js'
 import Switch from './Switch.jsx'
 
 const CONTROL_BASE =
@@ -116,7 +117,7 @@ export function Chip({ active, className = '', children, ...props }) {
     <button
       type="button"
       aria-pressed={!!active}
-      className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
+      className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-[color,background-color,border-color,transform] duration-150 active:scale-[0.97] disabled:active:scale-100 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
         active
           ? 'bg-moss-500 text-white border-moss-500'
           : 'bg-surface text-ink-muted border-line-strong hover:border-moss-400 hover:text-moss-700'
@@ -130,6 +131,7 @@ export function Chip({ active, className = '', children, ...props }) {
 
 // Mensaje inline de resultado (éxito / error / aviso).
 export function Notice({ tone = 'info', icon: Icon, children, className = '' }) {
+  const ref = useRef(null)
   const tones = {
     success: 'bg-moss-50 border-moss-200 text-moss-800',
     danger: 'bg-danger-50 border-danger/30 text-danger-700',
@@ -137,8 +139,33 @@ export function Notice({ tone = 'info', icon: Icon, children, className = '' }) 
     info: 'bg-paper border-line text-ink',
   }
   const role = tone === 'danger' ? 'alert' : tone === 'success' ? 'status' : undefined
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || prefersReducedMotion()) return undefined
+    const enterAnim = animate(el, {
+      opacity: [0, 1],
+      translateY: [-6, 0],
+      duration: DURATION.fast,
+      ease: EASE.out,
+      onComplete: utils.cleanInlineStyles,
+    })
+    let shakeAnim = null
+    if (tone === 'danger') {
+      shakeAnim = shakeElement(el, { distance: 4, duration: 320 })
+    }
+    return () => {
+      try {
+        enterAnim.revert()
+        shakeAnim?.revert()
+      } catch {
+        // ignore
+      }
+    }
+  }, [tone])
+
   return (
-    <div role={role} className={`flex items-start gap-2 border rounded-lg px-3.5 py-2.5 text-sm ${tones[tone]} ${className}`}>
+    <div ref={ref} role={role} className={`flex items-start gap-2 border rounded-lg px-3.5 py-2.5 text-sm ${tones[tone]} ${className}`}>
       {Icon && <Icon size={16} className="shrink-0 mt-0.5" />}
       <div className="min-w-0 flex-1">{children}</div>
     </div>

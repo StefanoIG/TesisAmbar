@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AlertTriangle, X } from 'lucide-react'
 import { useSesion } from './hooks.js'
 import { etiquetaRol } from './formatters.js'
+import { animate, DURATION, EASE, prefersReducedMotion, useEntrance, usePresence } from './motion.js'
 import Landing from './components/Landing.jsx'
 import Sidebar, { tabsParaRol } from './components/Sidebar.jsx'
 import Spinner from './components/Spinner.jsx'
@@ -49,6 +50,85 @@ function tabInicial(role) {
   return role === 'estudiante' ? 'chat' : 'panel'
 }
 
+function SessionToast({ aviso, onClose }) {
+  const { mounted } = usePresence(Boolean(aviso), DURATION.fast)
+  const lastAvisoRef = useRef(aviso)
+  if (aviso) lastAvisoRef.current = aviso
+
+  const boxRef = useRef(null)
+  const barRef = useRef(null)
+
+  useLayoutEffect(() => {
+    const box = boxRef.current
+    if (!mounted || !box || prefersReducedMotion()) return undefined
+    const anim = animate(box, aviso
+      ? { opacity: [0, 1], translateY: [-10, 0], scale: [0.97, 1], duration: DURATION.fast, ease: EASE.out }
+      : { opacity: [1, 0], translateY: [0, -8], scale: [1, 0.97], duration: DURATION.fast, ease: EASE.in }
+    )
+    return () => {
+      try {
+        anim.cancel()
+      } catch {
+        // ignore
+      }
+    }
+  }, [aviso, mounted])
+
+  useLayoutEffect(() => {
+    const bar = barRef.current
+    if (!aviso || !bar || prefersReducedMotion()) return undefined
+    const anim = animate(bar, {
+      scaleX: [1, 0],
+      duration: 5000,
+      ease: EASE.linear,
+    })
+    return () => {
+      try {
+        anim.cancel()
+      } catch {
+        // ignore
+      }
+    }
+  }, [aviso])
+
+  if (!mounted) return null
+
+  return (
+    <div
+      ref={boxRef}
+      role="alert"
+      className="fixed top-4 right-4 z-50 overflow-hidden bg-surface border border-ochre/50 text-ink rounded-lg shadow-float px-4 py-3 flex items-center gap-2.5 text-sm max-w-sm"
+    >
+      <AlertTriangle size={16} className="shrink-0 text-ochre-600" />
+      <span className="flex-1">{aviso || lastAvisoRef.current}</span>
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Cerrar aviso"
+        className="text-ink-muted hover:text-ink p-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
+      >
+        <X size={15} />
+      </button>
+      <span
+        ref={barRef}
+        aria-hidden="true"
+        style={{ transformOrigin: 'left' }}
+        className="absolute bottom-0 left-0 right-0 h-0.5 bg-ochre/70"
+      />
+    </div>
+  )
+}
+
+function TabStage({ children }) {
+  const stageRef = useRef(null)
+  useEntrance(stageRef, { y: 8, duration: DURATION.fast, ease: EASE.out }, [])
+  return (
+    <div ref={stageRef} className="flex flex-col gap-6">
+      {children}
+    </div>
+  )
+}
+
 export default function App() {
   const { sesion, validando, aviso, limpiarAviso, iniciar, cerrar, expirada } = useSesion()
   const pinJuego = detectarPinJuego()
@@ -68,23 +148,7 @@ export default function App() {
     )
   }
 
-  const toast = aviso && (
-    <div
-      role="alert"
-      className="fixed top-4 right-4 z-50 bg-surface border border-ochre/50 text-ink rounded-lg shadow-float px-4 py-3 flex items-center gap-2.5 text-sm max-w-sm"
-    >
-      <AlertTriangle size={16} className="shrink-0 text-ochre-600" />
-      <span className="flex-1">{aviso}</span>
-      <button
-        type="button"
-        onClick={limpiarAviso}
-        aria-label="Cerrar aviso"
-        className="text-ink-muted hover:text-ink p-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
-      >
-        <X size={15} />
-      </button>
-    </div>
-  )
+  const toast = <SessionToast aviso={aviso} onClose={limpiarAviso} />
 
   if (sesion?.debe_cambiar_password) {
     return (
@@ -238,9 +302,12 @@ function AppAutenticada({ sesion, onLogout, onSesionExpirada }) {
         onAbrirAsistente={() => setAsistenteAbierto(true)}
         onToggleAsistente={() => setAsistenteAbierto((prev) => !prev)}
       />
-      {verPassword && (
-        <PanelCambiarPassword sesion={sesion} onSesionExpirada={onSesionExpirada} onCerrar={() => setVerPassword(false)} />
-      )}
+      <PanelCambiarPassword
+        abierto={verPassword}
+        sesion={sesion}
+        onSesionExpirada={onSesionExpirada}
+        onCerrar={() => setVerPassword(false)}
+      />
 
       <div
         className={`flex-1 flex flex-col min-w-0 transition-[padding] duration-200 ${
@@ -270,48 +337,50 @@ function AppAutenticada({ sesion, onLogout, onSesionExpirada }) {
               </Notice>
             )}
 
-            {activeTab === 'chat' && sesion.role === 'estudiante' && (
-              <ChatTab sesion={sesion} onSesionExpirada={onSesionExpirada} />
-            )}
-            {activeTab === 'progreso' && sesion.role === 'estudiante' && (
-              <EstudianteTab sesion={sesion} onSesionExpirada={onSesionExpirada} />
-            )}
-            {activeTab === 'cursos' && sesion.role === 'estudiante' && (
-              <MisCursosTab sesion={sesion} onSesionExpirada={onSesionExpirada} />
-            )}
-            {activeTab === 'unirse' && sesion.role === 'estudiante' && <UnirseTab />}
+            <TabStage key={activeTab}>
+              {activeTab === 'chat' && sesion.role === 'estudiante' && (
+                <ChatTab sesion={sesion} onSesionExpirada={onSesionExpirada} />
+              )}
+              {activeTab === 'progreso' && sesion.role === 'estudiante' && (
+                <EstudianteTab sesion={sesion} onSesionExpirada={onSesionExpirada} />
+              )}
+              {activeTab === 'cursos' && sesion.role === 'estudiante' && (
+                <MisCursosTab sesion={sesion} onSesionExpirada={onSesionExpirada} />
+              )}
+              {activeTab === 'unirse' && sesion.role === 'estudiante' && <UnirseTab />}
 
-            {esDocente && activeTab === 'panel' && <DocenteTab sesion={sesion} onSesionExpirada={onSesionExpirada} />}
-            {esDocente && activeTab === 'cursos' && (
-              <CursosTab
-                sesion={sesion}
-                onSesionExpirada={onSesionExpirada}
-                onCredencialesPendientes={setCredencialesPendientes}
-              />
-            )}
-            {esDocente && activeTab === 'cuestionarios' && (
-              <CuestionariosTab sesion={sesion} onSesionExpirada={onSesionExpirada} onDirtyChange={setEditorSucio} />
-            )}
-            {esDocente && activeTab === 'juego' && (
-              <JuegoEnVivoTab
-                sesion={sesion}
-                onSesionExpirada={onSesionExpirada}
-                onVerHistorial={() => navegar('historial')}
-                onJuegoActivoChange={setJuegoActivo}
-              />
-            )}
-            {esDocente && activeTab === 'historial' && (
-              <HistorialJuegosTab sesion={sesion} onSesionExpirada={onSesionExpirada} />
-            )}
-            {esDocente && activeTab === 'carga' && <CargaMasivaTab sesion={sesion} onSesionExpirada={onSesionExpirada} />}
-            {activeTab === 'admin' && sesion.role === 'admin' && (
-              <AdminTab
-                sesion={sesion}
-                onSesionExpirada={onSesionExpirada}
-                onAbrirAsistente={() => setAsistenteAbierto(true)}
-                onLlmConfigGuardada={() => setLlmConfigVersion((v) => v + 1)}
-              />
-            )}
+              {esDocente && activeTab === 'panel' && <DocenteTab sesion={sesion} onSesionExpirada={onSesionExpirada} />}
+              {esDocente && activeTab === 'cursos' && (
+                <CursosTab
+                  sesion={sesion}
+                  onSesionExpirada={onSesionExpirada}
+                  onCredencialesPendientes={setCredencialesPendientes}
+                />
+              )}
+              {esDocente && activeTab === 'cuestionarios' && (
+                <CuestionariosTab sesion={sesion} onSesionExpirada={onSesionExpirada} onDirtyChange={setEditorSucio} />
+              )}
+              {esDocente && activeTab === 'juego' && (
+                <JuegoEnVivoTab
+                  sesion={sesion}
+                  onSesionExpirada={onSesionExpirada}
+                  onVerHistorial={() => navegar('historial')}
+                  onJuegoActivoChange={setJuegoActivo}
+                />
+              )}
+              {esDocente && activeTab === 'historial' && (
+                <HistorialJuegosTab sesion={sesion} onSesionExpirada={onSesionExpirada} />
+              )}
+              {esDocente && activeTab === 'carga' && <CargaMasivaTab sesion={sesion} onSesionExpirada={onSesionExpirada} />}
+              {activeTab === 'admin' && sesion.role === 'admin' && (
+                <AdminTab
+                  sesion={sesion}
+                  onSesionExpirada={onSesionExpirada}
+                  onAbrirAsistente={() => setAsistenteAbierto(true)}
+                  onLlmConfigGuardada={() => setLlmConfigVersion((v) => v + 1)}
+                />
+              )}
+            </TabStage>
           </div>
         </main>
       </div>

@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react'
 import {
   Bot,
   TrendingUp,
@@ -13,6 +14,7 @@ import {
   LogOut,
 } from 'lucide-react'
 import { etiquetaRol } from '../formatters.js'
+import { animate, DURATION, EASE, prefersReducedMotion, useStagger } from '../motion.js'
 import { Badge } from './ui'
 
 const TABS_ESTUDIANTE = [
@@ -62,6 +64,29 @@ export default function Sidebar({
   const visible = sesion.nombre || sesion.username
   const rolTexto = etiquetaRol(sesion.role)
   const manejarAsistente = onToggleAsistente || onAbrirAsistente
+  const navRef = useRef(null)
+  const aiDotRef = useRef(null)
+
+  useStagger(navRef, '[data-nav-item]', { x: -8, y: 0, step: 30, duration: DURATION.fast }, [sesion.role])
+
+  useLayoutEffect(() => {
+    const dot = aiDotRef.current
+    if (!dot || prefersReducedMotion()) return undefined
+    const anim = animate(dot, {
+      scale: [1, 1.35, 1],
+      opacity: [0.65, 1, 0.65],
+      duration: 1800,
+      loop: true,
+      ease: EASE.sine,
+    })
+    return () => {
+      try {
+        anim.revert()
+      } catch {
+        // ignore
+      }
+    }
+  }, [asistenteAbierto])
 
   return (
     <aside className="bg-surface border-b md:border-b-0 md:border-r border-line md:w-64 md:h-screen md:sticky md:top-0 md:flex md:flex-col flex-shrink-0">
@@ -116,7 +141,7 @@ export default function Sidebar({
         </div>
       </div>
 
-      <nav aria-label="Principal" className="flex md:flex-col gap-1 px-3 py-3 overflow-x-auto md:overflow-visible">
+      <nav ref={navRef} aria-label="Principal" className="flex md:flex-col gap-1 px-3 py-3 overflow-x-auto md:overflow-visible">
         {tabs.map((tab) => (
           <NavItem key={tab.id} tab={tab} active={activeTab === tab.id} onClick={() => onChange(tab.id)} />
         ))}
@@ -130,14 +155,23 @@ export default function Sidebar({
             type="button"
             onClick={manejarAsistente}
             aria-expanded={asistenteAbierto}
-            className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+            className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium border transition-[color,background-color,border-color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
               asistenteAbierto
                 ? 'bg-moss-900 text-paper border-moss-900'
                 : 'bg-paper/80 text-ink border-line hover:bg-moss-50 hover:border-moss-200 hover:text-moss-800'
             }`}
           >
             <span className="inline-flex items-center gap-2.5 min-w-0">
-              <Sparkles size={16} className={asistenteAbierto ? 'text-ochre shrink-0' : 'text-ochre-600 shrink-0'} />
+              <span className="relative inline-flex shrink-0">
+                <Sparkles size={16} className={asistenteAbierto ? 'text-ochre' : 'text-ochre-600'} />
+                <span
+                  ref={aiDotRef}
+                  aria-hidden="true"
+                  className={`absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${
+                    asistenteAbierto ? 'bg-ochre' : 'bg-moss-500'
+                  }`}
+                />
+              </span>
               <span className="truncate">Asistente</span>
             </span>
             <span className={`text-[11px] font-medium ${asistenteAbierto ? 'text-paper/75' : 'text-ink-faint'}`}>
@@ -182,15 +216,42 @@ export default function Sidebar({
 
 function NavItem({ tab, active, onClick }) {
   const Icon = tab.icon
+  const barRef = useRef(null)
+
+  useLayoutEffect(() => {
+    const bar = barRef.current
+    if (!active || !bar || prefersReducedMotion()) return undefined
+    const anim = animate(bar, {
+      scaleY: [0, 1],
+      opacity: [0, 1],
+      duration: DURATION.fast,
+      ease: EASE.out,
+    })
+    return () => {
+      try {
+        anim.revert()
+      } catch {
+        // ignore
+      }
+    }
+  }, [active])
+
   return (
     <button
+      data-nav-item=""
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
-      className={`relative flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+      className={`relative flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-[color,background-color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
         active ? 'bg-moss-50 text-moss-700' : 'text-ink-muted hover:bg-paper hover:text-ink'
       }`}
     >
-      {active && <span className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-full bg-moss-500 hidden md:block" />}
+      {active && (
+        <span
+          ref={barRef}
+          style={{ transformOrigin: 'center' }}
+          className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-full bg-moss-500 hidden md:block"
+        />
+      )}
       <Icon size={17} className="shrink-0" />
       {tab.label}
     </button>

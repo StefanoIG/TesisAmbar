@@ -1,3 +1,5 @@
+import { forwardRef } from 'react'
+
 // Tabla editorial: sin cebra ni sombras, solo líneas finas y encabezado en caption.
 export function Table({ children, className = '' }) {
   return (
@@ -21,12 +23,23 @@ export function Th({ children, align = 'left', className = '' }) {
   return <th className={`px-4 py-2.5 font-medium ${align === 'right' ? 'text-right' : ''} ${className}`}>{children}</th>
 }
 
-export function TBody({ children }) {
-  return <tbody className="divide-y divide-line">{children}</tbody>
-}
+export const TBody = forwardRef(function TBody({ children, className = '', ...props }, ref) {
+  return (
+    <tbody ref={ref} className={`divide-y divide-line ${className}`} {...props}>
+      {children}
+    </tbody>
+  )
+})
 
-export function Tr({ children, tone, className = '' }) {
-  return <tr className={`hover:bg-paper/70 transition-colors ${tone === 'danger' ? 'bg-danger-50/50' : ''} ${className}`}>{children}</tr>
+export function Tr({ children, tone, className = '', ...props }) {
+  return (
+    <tr
+      className={`hover:bg-paper/70 transition-colors ${tone === 'danger' ? 'bg-danger-50/50' : ''} ${className}`}
+      {...props}
+    >
+      {children}
+    </tr>
+  )
 }
 
 export function Td({ children, align = 'left', numeric = false, className = '' }) {
