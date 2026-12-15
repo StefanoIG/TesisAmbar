@@ -1,8 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, Clock, FileQuestion, Play, ShieldCheck, SkipForward, Square, Trophy, Users, WifiOff } from 'lucide-react'
 import { API_BASE, WS_BASE, fetchConSesion, mensajeDeError } from '../api.js'
 import { LETRAS_OPCION, OPCIONES_JUEGO, useCuentaRegresiva } from '../hooks.js'
 import { plural } from '../formatters.js'
+import {
+  animate,
+  animateCountUp,
+  celebrateBurst,
+  createTimeline,
+  DURATION,
+  EASE,
+  popElement,
+  prefersReducedMotion,
+  pulseElement,
+  stagger,
+  useEntrance,
+  useStagger,
+  utils,
+} from '../motion.js'
 import Spinner from './Spinner.jsx'
 import CursoSelect, { etiquetaCurso, useCursoFiltro } from './CursoSelect.jsx'
 import {
@@ -62,6 +77,32 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
   const [msg, setMsg] = useState(null)
   const [intentoCarga, setIntentoCarga] = useState(0)
   const { cursos, cursoId, setCursoId } = useCursoFiltro(sesion, onSesionExpirada)
+  const pickerGridRef = useRef(null)
+  const ticketRef = useRef(null)
+  const ticketMountedRef = useRef(false)
+
+  useStagger(
+    pickerGridRef,
+    '[data-quiz-card]',
+    { y: 10, step: 45, duration: DURATION.normal, ease: EASE.out, enabled: !juego && Boolean(cuestionarios?.length) },
+    [Boolean(juego), cuestionarios?.length]
+  )
+
+  useEffect(() => {
+    if (juego || !ticketRef.current) return undefined
+    if (!ticketMountedRef.current) {
+      ticketMountedRef.current = true
+      return undefined
+    }
+    const anim = pulseElement(ticketRef.current, { scale: 1.012, duration: 260 })
+    return () => {
+      try {
+        anim?.revert?.()
+      } catch {
+        // ignore
+      }
+    }
+  }, [cuestionarioId, tiempo, cursoId, invitados, juego])
 
   // Al elegir un curso específico, desmarcar "Permitir invitados" por defecto.
   function cambiarCurso(nuevoCursoId) {
@@ -238,6 +279,7 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
               <EmptyState>No hay cuestionarios que coincidan con «{busquedaQuiz.trim()}».</EmptyState>
             ) : (
               <div
+                ref={pickerGridRef}
                 className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[340px] overflow-y-auto pr-1"
                 role="radiogroup"
                 aria-label="Seleccionar cuestionario"
@@ -247,12 +289,13 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
                   return (
                     <button
                       key={q.id}
+                      data-quiz-card=""
                       type="button"
                       role="radio"
                       aria-checked={seleccionado}
                       onClick={() => setCuestionarioId(String(q.id))}
                       disabled={creando}
-                      className={`text-left rounded-lg border p-4 transition-colors flex flex-col justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                      className={`text-left rounded-lg border p-4 transition-[color,background-color,border-color,transform] duration-150 active:scale-[0.98] flex flex-col justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
                         seleccionado
                           ? 'border-moss-500 bg-moss-50/75 ring-1 ring-moss-300/60'
                           : 'border-line-strong bg-surface hover:border-moss-400 hover:bg-paper/40'
@@ -306,7 +349,7 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
                       aria-pressed={activo}
                       onClick={() => setTiempo(preset.segundos)}
                       disabled={creando}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium tnum transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium tnum transition-[color,background-color,border-color,transform] duration-150 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
                         activo
                           ? 'bg-moss-500 text-white border-moss-500'
                           : 'bg-surface text-ink border-line-strong hover:border-moss-400 hover:text-moss-700'
@@ -339,7 +382,7 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
 
         {/* Right Sticky: Live Launch Summary Ticket */}
         <aside className="lg:col-span-5 lg:sticky lg:top-6">
-          <div className="bg-surface border border-line rounded-lg overflow-hidden">
+          <div ref={ticketRef} className="bg-surface border border-line rounded-lg overflow-hidden">
             <div className="h-1 bg-ochre" />
             <div className="bg-moss-900 text-paper px-6 py-5 flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
@@ -429,6 +472,94 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
   )
 }
 
+function HostCountdown({ deadline, tiempoLimite, respondieronCount, conectadosCount, preguntaIndex, totalPreguntas }) {
+  const segundos = useCuentaRegresiva(deadline)
+  const numRef = useRef(null)
+  const barRef = useRef(null)
+  const urgente = segundos !== null && segundos <= 5 && segundos > 0
+  const tieneBarra = Boolean(deadline && tiempoLimite > 0)
+
+  useLayoutEffect(() => {
+    const bar = barRef.current
+    if (!bar || !tieneBarra || prefersReducedMotion()) return undefined
+    const remainingMs = Math.max(0, deadline - Date.now())
+    const initialFraction = Math.min(1, Math.max(0, remainingMs / (tiempoLimite * 1000)))
+    const anim = animate(bar, {
+      scaleX: [initialFraction, 0],
+      duration: remainingMs,
+      ease: EASE.linear,
+    })
+    return () => {
+      try {
+        anim.cancel()
+      } catch {
+        // ignore
+      }
+    }
+  }, [deadline, tiempoLimite, tieneBarra])
+
+  // Under prefers-reduced-motion, keep the countdown bar synced with each second tick.
+  useLayoutEffect(() => {
+    const bar = barRef.current
+    if (!bar || !tieneBarra || !prefersReducedMotion() || segundos === null) return
+    const fraction = Math.min(1, Math.max(0, segundos / tiempoLimite))
+    utils.set(bar, { scaleX: fraction })
+  }, [segundos, tiempoLimite, tieneBarra])
+
+  useEffect(() => {
+    if (!urgente || !numRef.current || prefersReducedMotion()) return undefined
+    const anim = animate(numRef.current, {
+      scale: [1, 1.2, 1],
+      duration: 320,
+      ease: EASE.out,
+      onComplete: utils.cleanInlineStyles,
+    })
+    return () => {
+      try {
+        anim.revert()
+      } catch {
+        // ignore
+      }
+    }
+  }, [segundos, urgente])
+
+  return (
+    <>
+      <div data-q-header="" className="flex flex-wrap items-center justify-between gap-2 text-sm text-ink-muted">
+        <span className="tnum font-medium">
+          Pregunta {preguntaIndex + 1} de {totalPreguntas}
+        </span>
+        <span className="flex items-center gap-4">
+          <span className="flex items-center gap-1.5 tnum">
+            <CheckCircle2 size={15} />
+            {respondieronCount} / {conectadosCount} respondieron
+          </span>
+          {segundos !== null && (
+            <span
+              ref={numRef}
+              className={`flex items-center gap-1.5 font-display text-xl tnum transition-colors ${
+                urgente ? 'text-danger font-semibold' : 'text-clay-600'
+              }`}
+            >
+              <Clock size={16} />
+              {segundos}s
+            </span>
+          )}
+        </span>
+      </div>
+      {tieneBarra && (
+        <div className="h-1.5 w-full bg-line rounded-full overflow-hidden">
+          <div
+            ref={barRef}
+            style={{ transformOrigin: 'left' }}
+            className={`h-full w-full transition-colors ${urgente ? 'bg-danger' : 'bg-clay-500'}`}
+          />
+        </div>
+      )}
+    </>
+  )
+}
+
 function ConsolaHost({ juego, sesion, onSesionExpirada, onNueva, onVerHistorial, onJuegoActivoChange }) {
   const { pin, link } = juego
   const enlace = `${window.location.origin}${link}`
@@ -450,6 +581,16 @@ function ConsolaHost({ juego, sesion, onSesionExpirada, onNueva, onVerHistorial,
   const intentosRef = useRef(0)
   const cerradoRef = useRef(false)
   const ultimoErrorRef = useRef('')
+
+  const pinRef = useRef(null)
+  const lobbyPulseRef = useRef(null)
+  const playersListRef = useRef(null)
+  const seenPlayersRef = useRef(new Set())
+  const playersCountRef = useRef(null)
+  const questionCardRef = useRef(null)
+  const rankingBodyRef = useRef(null)
+  const resultsWrapRef = useRef(null)
+  const celebratedRef = useRef(false)
 
   const terminado = estado === 'terminado'
 
@@ -600,10 +741,196 @@ function ConsolaHost({ juego, sesion, onSesionExpirada, onNueva, onVerHistorial,
     }
   }
 
-  const segundos = useCuentaRegresiva(deadline)
   const ultimaCerrada = !!cierre && pregunta && pregunta.index + 1 >= pregunta.total
   const conectados = jugadores.filter((j) => j.conectado)
   const ordenado = [...ranking].sort((a, b) => b.puntaje - a.puntaje)
+
+  // Dramatic PIN reveal on mount.
+  useEntrance(pinRef, { y: 12, scale: 0.92, duration: DURATION.slow, ease: EASE.springSoft }, [pin])
+
+  // Ambient lobby waiting pulse when waiting for students.
+  useLayoutEffect(() => {
+    const dot = lobbyPulseRef.current
+    if (terminado || estado !== 'esperando' || !dot || prefersReducedMotion()) return undefined
+    const anim = animate(dot, {
+      scale: [1, 1.45, 1],
+      opacity: [0.55, 1, 0.55],
+      duration: 1600,
+      loop: true,
+      ease: EASE.sine,
+    })
+    return () => {
+      try {
+        anim.revert()
+      } catch {
+        // ignore
+      }
+    }
+  }, [estado, terminado, conectados.length])
+
+  // Pop only newly joined players (existing players never re-animate) + bump counter.
+  useLayoutEffect(() => {
+    const listEl = playersListRef.current
+    const newlyJoined = []
+    for (const j of jugadores) {
+      if (!seenPlayersRef.current.has(j.apodo)) {
+        seenPlayersRef.current.add(j.apodo)
+        newlyJoined.push(j.apodo)
+      }
+    }
+    if (!newlyJoined.length || prefersReducedMotion()) return undefined
+
+    const anims = []
+    if (listEl) {
+      const nodes = []
+      listEl.querySelectorAll('[data-player-apodo]').forEach((li) => {
+        if (newlyJoined.includes(li.getAttribute('data-player-apodo'))) {
+          nodes.push(li)
+        }
+      })
+      if (nodes.length) {
+        anims.push(
+          animate(nodes, {
+            opacity: [0, 1],
+            translateX: [-10, 0],
+            scale: [0.96, 1],
+            delay: stagger(35),
+            ease: EASE.springSnappy(),
+            onComplete: utils.cleanInlineStyles,
+          })
+        )
+      }
+    }
+    if (playersCountRef.current) {
+      const bump = popElement(playersCountRef.current, { fromScale: 0.78 })
+      if (bump) anims.push(bump)
+    }
+    return () => {
+      anims.forEach((a) => {
+        try {
+          a.revert()
+        } catch {
+          // ignore
+        }
+      })
+    }
+  }, [jugadores])
+
+  // Question reveal timeline keyed strictly on pregunta?.index.
+  useLayoutEffect(() => {
+    const card = questionCardRef.current
+    if (!pregunta || terminado || !card || prefersReducedMotion()) return undefined
+
+    const header = card.querySelector('[data-q-header]')
+    const title = card.querySelector('[data-q-title]')
+    const options = card.querySelectorAll('[data-q-option]')
+    const tl = createTimeline({
+      defaults: { ease: EASE.out },
+      onComplete: utils.cleanInlineStyles,
+    })
+
+    if (header) {
+      tl.add(header, { opacity: [0, 1], translateY: [-6, 0], duration: DURATION.fast }, 0)
+    }
+    if (title) {
+      tl.add(title, { opacity: [0, 1], translateY: [12, 0], duration: DURATION.normal }, 60)
+    }
+    if (options.length) {
+      tl.add(
+        options,
+        {
+          opacity: [0, 1],
+          translateY: [14, 0],
+          scale: [0.96, 1],
+          delay: stagger(65),
+          duration: DURATION.normal,
+        },
+        130
+      )
+    }
+    return () => {
+      try {
+        tl.revert()
+      } catch {
+        // ignore
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pregunta?.index, terminado])
+
+  // Correct-option highlight pop on cierre.
+  useLayoutEffect(() => {
+    const card = questionCardRef.current
+    if (!cierre || !card || prefersReducedMotion()) return undefined
+    const correctEl = card.querySelector('[data-q-option-correct="true"]')
+    if (!correctEl) return undefined
+    const anim = animate(correctEl, {
+      scale: [1, 1.035, 1],
+      duration: 420,
+      ease: 'outBack(1.7)',
+      onComplete: utils.cleanInlineStyles,
+    })
+    return () => {
+      try {
+        anim.revert()
+      } catch {
+        // ignore
+      }
+    }
+  }, [cierre])
+
+  // Ranking row stagger whenever ranking updates.
+  const rankingSig = ordenado.map((r) => `${r.apodo}:${r.puntaje}`).join('|')
+  useLayoutEffect(() => {
+    const tbody = rankingBodyRef.current
+    if (!tbody || !ordenado.length || prefersReducedMotion()) return undefined
+    const rows = tbody.querySelectorAll('[data-rank-row]')
+    if (!rows.length) return undefined
+    const anim = animate(rows, {
+      opacity: [0, 1],
+      translateY: [8, 0],
+      delay: stagger(40),
+      duration: DURATION.fast,
+      ease: EASE.out,
+      onComplete: utils.cleanInlineStyles,
+    })
+    return () => {
+      try {
+        anim.revert()
+      } catch {
+        // ignore
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rankingSig])
+
+  // Celebratory confetti burst + score count-up when game finishes.
+  useEffect(() => {
+    if (!terminado) {
+      celebratedRef.current = false
+      return undefined
+    }
+    if (celebratedRef.current) return undefined
+    celebratedRef.current = true
+    const cleanBurst = celebrateBurst(resultsWrapRef.current, { count: 36, spreadX: 220, spreadY: 140 })
+    const scoreAnims = []
+    if (rankingBodyRef.current) {
+      rankingBodyRef.current.querySelectorAll('[data-rank-score]').forEach((el) => {
+        const anim = animateCountUp(el, el.getAttribute('data-rank-score'), { duration: 680 })
+        if (anim) scoreAnims.push(anim)
+      })
+    }
+    return () => {
+      cleanBurst()
+      scoreAnims.forEach((a) => {
+        try {
+          a.cancel()
+        } catch {
+          // ignore
+        }
+      })
+    }
+  }, [terminado])
 
   return (
     <div className="flex flex-col gap-6">
@@ -611,7 +938,7 @@ function ConsolaHost({ juego, sesion, onSesionExpirada, onNueva, onVerHistorial,
         <div className="flex flex-wrap items-center justify-between gap-6">
           <div>
             <p className="text-xs font-medium text-ink-muted uppercase tracking-wide">PIN de la partida</p>
-            <div className="flex items-center gap-3 mt-1">
+            <div ref={pinRef} className="flex items-center gap-3 mt-1">
               <p className="font-display text-5xl md:text-6xl font-medium text-ink tracking-widest tnum leading-none">{pin}</p>
               <CopyButton texto={pin} label="Copiar PIN de la partida" />
             </div>
@@ -687,7 +1014,10 @@ function ConsolaHost({ juego, sesion, onSesionExpirada, onNueva, onVerHistorial,
           </Notice>
         )}
         {!terminado && estado === 'esperando' && conectados.length === 0 && (
-          <p className="text-xs text-ink-muted">Espera a que se una al menos un estudiante para empezar.</p>
+          <p className="text-xs text-ink-muted inline-flex items-center gap-2">
+            <span ref={lobbyPulseRef} aria-hidden="true" className="w-2 h-2 rounded-full bg-ochre shrink-0" />
+            Espera a que se una al menos un estudiante para empezar.
+          </p>
         )}
       </Card>
 
@@ -709,67 +1039,78 @@ function ConsolaHost({ juego, sesion, onSesionExpirada, onNueva, onVerHistorial,
       )}
 
       {pregunta && !terminado && (
-        <Card bodyClassName="p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-ink-muted">
-            <span className="tnum font-medium">
-              Pregunta {pregunta.index + 1} de {pregunta.total}
-            </span>
-            <span className="flex items-center gap-4">
-              <span className="flex items-center gap-1.5 tnum">
-                <CheckCircle2 size={15} />
-                {respondieron.length} / {conectados.length} respondieron
-              </span>
-              {!cierre && segundos !== null && (
-                <span className="flex items-center gap-1.5 font-display text-xl text-clay-600 tnum">
-                  <Clock size={16} />
-                  {segundos}s
-                </span>
-              )}
-            </span>
-          </div>
-          {!cierre && segundos !== null && pregunta.tiempo_limite > 0 && (
-            <div className="h-1 w-full bg-line rounded-full overflow-hidden">
-              <div
-                className="h-full bg-clay-500 transition-[width] duration-300 ease-linear"
-                style={{ width: `${Math.min(100, (segundos / pregunta.tiempo_limite) * 100)}%` }}
+        <div ref={questionCardRef}>
+          <Card bodyClassName="p-6">
+            {!cierre ? (
+              <HostCountdown
+                deadline={deadline}
+                tiempoLimite={pregunta.tiempo_limite}
+                respondieronCount={respondieron.length}
+                conectadosCount={conectados.length}
+                preguntaIndex={pregunta.index}
+                totalPreguntas={pregunta.total}
               />
+            ) : (
+              <div data-q-header="" className="flex flex-wrap items-center justify-between gap-2 text-sm text-ink-muted">
+                <span className="tnum font-medium">
+                  Pregunta {pregunta.index + 1} de {pregunta.total}
+                </span>
+                <span className="flex items-center gap-1.5 tnum">
+                  <CheckCircle2 size={15} />
+                  {respondieron.length} / {conectados.length} respondieron
+                </span>
+              </div>
+            )}
+            <h3 data-q-title="" className="font-display text-2xl md:text-3xl text-ink leading-snug">
+              {pregunta.pregunta}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {pregunta.opciones.map((opcion, i) => {
+                const esCorrecta = cierre && i === cierre.correcta_index
+                const o = OPCIONES_JUEGO[i % 4]
+                const Icon = o.Icon
+                const estilo = cierre && !esCorrecta ? 'bg-line-strong text-ink-muted opacity-70' : `${o.bg} ${o.text}`
+                return (
+                  <div
+                    key={i}
+                    data-q-option=""
+                    data-q-option-correct={esCorrecta ? 'true' : undefined}
+                    className={`${estilo} rounded-lg px-4 py-3.5 text-base font-semibold flex items-center gap-3 transition-[background-color,color,opacity] duration-200 ${
+                      esCorrecta ? 'ring-2 ring-ink ring-offset-2 ring-offset-surface' : ''
+                    }`}
+                  >
+                    <Icon size={16} className="shrink-0" fill="currentColor" aria-hidden="true" />
+                    <span className="flex-1">
+                      <span className="opacity-80 mr-1.5">{LETRAS_OPCION[i] || i + 1}.</span>
+                      {opcion}
+                    </span>
+                    {esCorrecta && <CheckCircle2 size={18} className="shrink-0" />}
+                  </div>
+                )
+              })}
             </div>
-          )}
-          <h3 className="font-display text-2xl md:text-3xl text-ink leading-snug">{pregunta.pregunta}</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {pregunta.opciones.map((opcion, i) => {
-              const esCorrecta = cierre && i === cierre.correcta_index
-              const o = OPCIONES_JUEGO[i % 4]
-              const Icon = o.Icon
-              const estilo = cierre && !esCorrecta ? 'bg-line-strong text-ink-muted' : `${o.bg} ${o.text}`
-              return (
-                <div
-                  key={i}
-                  className={`${estilo} rounded-lg px-4 py-3.5 text-base font-semibold flex items-center gap-3 ${
-                    esCorrecta ? 'ring-2 ring-ink ring-offset-2 ring-offset-surface' : ''
-                  }`}
-                >
-                  <Icon size={16} className="shrink-0" fill="currentColor" aria-hidden="true" />
-                  <span className="flex-1">
-                    <span className="opacity-80 mr-1.5">{LETRAS_OPCION[i] || i + 1}.</span>
-                    {opcion}
-                  </span>
-                  {esCorrecta && <CheckCircle2 size={18} className="shrink-0" />}
-                </div>
-              )
-            })}
-          </div>
-        </Card>
+          </Card>
+        </div>
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <Card title={`Jugadores (${conectados.length} conectados de ${jugadores.length})`} icon={Users}>
+        <Card
+          title={`Jugadores (${conectados.length} conectados de ${jugadores.length})`}
+          icon={Users}
+          actions={
+            <span ref={playersCountRef} className="inline-flex">
+              <Badge tone={conectados.length > 0 ? 'moss' : 'neutral'} className="tnum">
+                {conectados.length} en sala
+              </Badge>
+            </span>
+          }
+        >
           {jugadores.length === 0 ? (
             <EmptyState>Todavía no se unió nadie.</EmptyState>
           ) : (
-            <ul className="divide-y divide-line text-sm -my-2">
+            <ul ref={playersListRef} className="divide-y divide-line text-sm -my-2">
               {jugadores.map((j) => (
-                <li key={j.apodo} className="py-2.5 flex items-center gap-2.5">
+                <li key={j.apodo} data-player-apodo={j.apodo} className="py-2.5 flex items-center gap-2.5">
                   <span className={`w-2 h-2 rounded-full ${j.conectado ? 'bg-moss-500' : 'bg-line-strong'}`} />
                   <span className="flex-1 truncate">{j.apodo}</span>
                   <span className="text-xs text-ink-muted">{j.conectado ? 'Conectado' : 'Desconectado'}</span>
@@ -779,30 +1120,32 @@ function ConsolaHost({ juego, sesion, onSesionExpirada, onNueva, onVerHistorial,
           )}
         </Card>
 
-        <Card title={terminado ? 'Resultados finales' : 'Ranking'} icon={Trophy}>
-          {ordenado.length === 0 ? (
-            <EmptyState>El ranking aparece después de la primera pregunta.</EmptyState>
-          ) : (
-            <Table>
-              <THead>
-                <Th>#</Th>
-                <Th>Apodo</Th>
-                <Th align="right">Puntaje</Th>
-              </THead>
-              <TBody>
-                {ordenado.map((j, i) => (
-                  <Tr key={j.apodo}>
-                    <Td numeric>{i + 1}</Td>
-                    <Td>{j.apodo}</Td>
-                    <Td align="right" numeric className="font-medium">
-                      {j.puntaje}
-                    </Td>
-                  </Tr>
-                ))}
-              </TBody>
-            </Table>
-          )}
-        </Card>
+        <div ref={resultsWrapRef}>
+          <Card title={terminado ? 'Resultados finales' : 'Ranking'} icon={Trophy}>
+            {ordenado.length === 0 ? (
+              <EmptyState>El ranking aparece después de la primera pregunta.</EmptyState>
+            ) : (
+              <Table>
+                <THead>
+                  <Th>#</Th>
+                  <Th>Apodo</Th>
+                  <Th align="right">Puntaje</Th>
+                </THead>
+                <TBody ref={rankingBodyRef}>
+                  {ordenado.map((j, i) => (
+                    <Tr key={j.apodo} data-rank-row="">
+                      <Td numeric>{i + 1}</Td>
+                      <Td>{j.apodo}</Td>
+                      <Td align="right" numeric className="font-medium">
+                        <span data-rank-score={String(j.puntaje)}>{j.puntaje}</span>
+                      </Td>
+                    </Tr>
+                  ))}
+                </TBody>
+              </Table>
+            )}
+          </Card>
+        </div>
       </div>
     </div>
   )

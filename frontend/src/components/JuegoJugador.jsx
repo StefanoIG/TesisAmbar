@@ -1,7 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, CheckCircle2, LogOut, UserPlus, WifiOff, XCircle } from 'lucide-react'
 import { API_BASE, WS_BASE, guardarJugadorToken, obtenerJugadorToken } from '../api.js'
 import { LETRAS_OPCION, OPCIONES_JUEGO, useCuentaRegresiva } from '../hooks.js'
+import {
+  animate,
+  animateCountUp,
+  celebrateBurst,
+  createTimeline,
+  DURATION,
+  EASE,
+  popElement,
+  prefersReducedMotion,
+  shakeElement,
+  stagger,
+  useEntrance,
+  useStagger,
+  utils,
+} from '../motion.js'
 import AuthCard from './AuthCard.jsx'
 import PinJoin from './PinJoin.jsx'
 import Spinner from './Spinner.jsx'
@@ -16,6 +31,16 @@ function limpiarJugadorToken(pin) {
   } catch {
     // ignore
   }
+}
+
+function FaseStage({ children, className = 'w-full flex flex-col items-center' }) {
+  const ref = useRef(null)
+  useEntrance(ref, { y: 12, duration: DURATION.normal, ease: EASE.out }, [])
+  return (
+    <div ref={ref} className={className}>
+      {children}
+    </div>
+  )
 }
 
 export default function JuegoJugador({ pin, sesion, onSesion, onLogout }) {
@@ -288,21 +313,26 @@ export default function JuegoJugador({ pin, sesion, onSesion, onLogout }) {
         {fase === 'cargando' && <Spinner label="Buscando la partida..." size="lg" />}
 
         {fase === 'no_existe' && (
-          <MensajeConAcciones
-            titulo="Esa partida no existe"
-            texto="Revisa el PIN o pídele el enlace de nuevo a tu docente."
-          />
+          <FaseStage key="no_existe">
+            <MensajeConAcciones
+              titulo="Esa partida no existe"
+              texto="Revisa el PIN o pídele el enlace de nuevo a tu docente."
+            />
+          </FaseStage>
         )}
 
         {fase === 'terminada' && (
-          <MensajeConAcciones
-            titulo="Esta partida ya terminó"
-            texto="Pide a tu docente que inicie una nueva partida o prueba con otro PIN."
-          />
+          <FaseStage key="terminada">
+            <MensajeConAcciones
+              titulo="Esta partida ya terminó"
+              texto="Pide a tu docente que inicie una nueva partida o prueba con otro PIN."
+            />
+          </FaseStage>
         )}
 
         {(fase === 'formulario' || fase === 'conectando') && (
-          <div className="w-full max-w-sm flex flex-col gap-5">
+          <FaseStage key="formulario">
+            <div className="w-full max-w-sm flex flex-col gap-5">
             <div className="text-center">
               <p className="text-xs font-medium text-clay-600 uppercase tracking-wide mb-1.5">Partida en vivo</p>
               <h1 className="font-display text-2xl font-medium tracking-tight">{info?.titulo || 'Entra a la partida'}</h1>
@@ -427,24 +457,27 @@ export default function JuegoJugador({ pin, sesion, onSesion, onLogout }) {
                 {!info?.permitir_invitados && errorForm && <Notice tone="danger">{errorForm}</Notice>}
               </>
             )}
-          </div>
+            </div>
+          </FaseStage>
         )}
 
         {fase === 'jugando' && (
-          <Partida
-            apodo={apodoConfirmado || datosRef.current.apodo}
-            estado={estado}
-            pregunta={pregunta}
-            deadline={deadline}
-            respondio={respondio}
-            miOpcion={miOpcion}
-            cierre={cierre}
-            ranking={ranking}
-            terminada={terminada}
-            identificado={identificado}
-            errorMsg={errorForm}
-            onResponder={responder}
-          />
+          <FaseStage key="jugando">
+            <Partida
+              apodo={apodoConfirmado || datosRef.current.apodo}
+              estado={estado}
+              pregunta={pregunta}
+              deadline={deadline}
+              respondio={respondio}
+              miOpcion={miOpcion}
+              cierre={cierre}
+              ranking={ranking}
+              terminada={terminada}
+              identificado={identificado}
+              errorMsg={errorForm}
+              onResponder={responder}
+            />
+          </FaseStage>
         )}
       </main>
     </div>
@@ -476,9 +509,137 @@ function MensajeConAcciones({ titulo, texto }) {
   )
 }
 
-function Partida({ apodo, estado, pregunta, deadline, respondio, miOpcion, cierre, ranking, terminada, identificado, errorMsg, onResponder }) {
+function JugadorCountdown({ deadline, tiempoLimite, preguntaIndex, totalPreguntas }) {
   const segundos = useCuentaRegresiva(deadline)
+  const numRef = useRef(null)
+  const barRef = useRef(null)
+  const urgente = segundos !== null && segundos <= 5 && segundos > 0
+  const tieneBarra = Boolean(deadline && tiempoLimite > 0)
+
+  useLayoutEffect(() => {
+    const bar = barRef.current
+    if (!bar || !tieneBarra || prefersReducedMotion()) return undefined
+    const remainingMs = Math.max(0, deadline - Date.now())
+    const initialFraction = Math.min(1, Math.max(0, remainingMs / (tiempoLimite * 1000)))
+    const anim = animate(bar, {
+      scaleX: [initialFraction, 0],
+      duration: remainingMs,
+      ease: EASE.linear,
+    })
+    return () => {
+      try {
+        anim.cancel()
+      } catch {
+        // ignore
+      }
+    }
+  }, [deadline, tiempoLimite, tieneBarra])
+
+  // Under prefers-reduced-motion, keep the countdown bar synced with each second tick.
+  useLayoutEffect(() => {
+    const bar = barRef.current
+    if (!bar || !tieneBarra || !prefersReducedMotion() || segundos === null) return
+    const fraction = Math.min(1, Math.max(0, segundos / tiempoLimite))
+    utils.set(bar, { scaleX: fraction })
+  }, [segundos, tiempoLimite, tieneBarra])
+
+  useEffect(() => {
+    if (!urgente || !numRef.current || prefersReducedMotion()) return undefined
+    const anim = animate(numRef.current, {
+      scale: [1, 1.24, 1],
+      duration: 320,
+      ease: EASE.out,
+      onComplete: utils.cleanInlineStyles,
+    })
+    return () => {
+      try {
+        anim.revert()
+      } catch {
+        // ignore
+      }
+    }
+  }, [segundos, urgente])
+
+  return (
+    <div data-q-header="" className="flex flex-col gap-2">
+      <div className="flex items-baseline justify-between text-sm text-ink-muted">
+        <span className="tnum">
+          Pregunta {preguntaIndex + 1} de {totalPreguntas}
+        </span>
+        {segundos !== null && (
+          <span
+            ref={numRef}
+            className={`font-display text-2xl tnum leading-none transition-colors ${
+              urgente ? 'text-danger font-semibold' : 'text-clay-600'
+            }`}
+          >
+            {segundos}s
+          </span>
+        )}
+      </div>
+      {tieneBarra && (
+        <div className="h-1 w-full bg-line rounded-full overflow-hidden">
+          <div
+            ref={barRef}
+            style={{ transformOrigin: 'left' }}
+            className={`h-full w-full transition-colors ${urgente ? 'bg-danger' : 'bg-clay-500'}`}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function EsperaLobby({ apodo, esperando, ranking, errorMsg }) {
+  const wrapRef = useRef(null)
+  const pulseRingRef = useRef(null)
+
+  useEntrance(wrapRef, { y: 12, duration: DURATION.normal, ease: EASE.out }, [esperando])
+
+  useLayoutEffect(() => {
+    const ring = pulseRingRef.current
+    if (!ring || prefersReducedMotion()) return undefined
+    const anim = animate(ring, {
+      scale: [1, 1.12, 1],
+      opacity: [0.65, 1, 0.65],
+      duration: 1800,
+      loop: true,
+      ease: EASE.sine,
+    })
+    return () => {
+      try {
+        anim.revert()
+      } catch {
+        // ignore
+      }
+    }
+  }, [])
+
+  return (
+    <div ref={wrapRef} className="flex flex-col items-center gap-4 text-center w-full max-w-md">
+      <div
+        ref={pulseRingRef}
+        className="inline-flex items-center gap-2 rounded-full border border-moss-200 bg-moss-50 px-3.5 py-1 text-xs font-medium text-moss-700"
+      >
+        <span className="w-2 h-2 rounded-full bg-moss-500" aria-hidden="true" />
+        En sala
+      </div>
+      <p className="font-display text-3xl font-medium">Estás dentro, {apodo}</p>
+      <p className="text-ink-muted text-sm">
+        {esperando ? 'Esperando que el docente empiece la partida...' : 'Esperando la siguiente pregunta...'}
+      </p>
+      <Spinner />
+      {!esperando && ranking.length > 0 && <Ranking ranking={ranking} apodo={apodo} />}
+      {errorMsg && <p className="text-sm text-danger">{errorMsg}</p>}
+    </div>
+  )
+}
+
+function Partida({ apodo, estado, pregunta, deadline, respondio, miOpcion, cierre, ranking, terminada, identificado, errorMsg, onResponder }) {
   const cerrada = !!cierre
+  const stageRef = useRef(null)
+  const optionRefs = useRef([])
+  const verdictRef = useRef(null)
 
   // Atajos de teclado 1-4 para responder durante una pregunta abierta.
   useEffect(() => {
@@ -497,49 +658,139 @@ function Partida({ apodo, estado, pregunta, deadline, respondio, miOpcion, cierr
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [pregunta, respondio, cerrada, terminada, estado, onResponder])
 
+  // Question reveal timeline keyed strictly on pregunta?.index.
+  useLayoutEffect(() => {
+    const stage = stageRef.current
+    if (!pregunta || terminada || estado === 'terminado' || !stage || prefersReducedMotion()) return undefined
+    const header = stage.querySelector('[data-q-header]')
+    const title = stage.querySelector('[data-q-title]')
+    const options = stage.querySelectorAll('[data-q-option]')
+    const tl = createTimeline({
+      defaults: { ease: EASE.out },
+      onComplete: utils.cleanInlineStyles,
+    })
+
+    if (header) {
+      tl.add(header, { opacity: [0, 1], translateY: [-6, 0], duration: DURATION.fast }, 0)
+    }
+    if (title) {
+      tl.add(title, { opacity: [0, 1], translateY: [12, 0], scale: [0.98, 1], duration: DURATION.normal }, 60)
+    }
+    if (options.length) {
+      tl.add(
+        options,
+        {
+          opacity: [0, 1],
+          translateY: [16, 0],
+          scale: [0.96, 1],
+          delay: stagger(60),
+          duration: DURATION.normal,
+        },
+        130
+      )
+    }
+    return () => {
+      try {
+        tl.revert()
+      } catch {
+        // ignore
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pregunta?.index, terminada, estado])
+
+  // Tactile option press spring on click or 1-4 keypress.
+  useEffect(() => {
+    if (miOpcion === null || cerrada || prefersReducedMotion()) return undefined
+    const chosenBtn = optionRefs.current[miOpcion]
+    if (!chosenBtn) return undefined
+    const anim = animate(chosenBtn, {
+      scale: [1, 0.94, 1.02, 1],
+      duration: 300,
+      ease: EASE.out,
+      onComplete: utils.cleanInlineStyles,
+    })
+    return () => {
+      try {
+        anim.revert()
+      } catch {
+        // ignore
+      }
+    }
+  }, [miOpcion, cerrada])
+
+  // Cierre reveal: pop correct option, gentle shake wrong chosen option, pop verdict + confetti if acerto.
+  useLayoutEffect(() => {
+    if (!cerrada || prefersReducedMotion()) return undefined
+    const anims = []
+    const correctBtn = optionRefs.current[cierre.correcta_index]
+    if (correctBtn) {
+      anims.push(
+        animate(correctBtn, {
+          scale: [1, 1.045, 1],
+          duration: 420,
+          ease: 'outBack(1.7)',
+          onComplete: utils.cleanInlineStyles,
+        })
+      )
+    }
+    const acertoNow = miOpcion !== null && miOpcion === cierre.correcta_index
+    if (miOpcion !== null && !acertoNow) {
+      const wrongBtn = optionRefs.current[miOpcion]
+      const shake = shakeElement(wrongBtn, { distance: 6, duration: 380 })
+      if (shake) anims.push(shake)
+    }
+    let cleanBurst = null
+    if (verdictRef.current) {
+      const pop = popElement(verdictRef.current, { fromScale: 0.78, withOpacity: true })
+      if (pop) anims.push(pop)
+      if (acertoNow) {
+        cleanBurst = celebrateBurst(verdictRef.current, { count: 22, spreadX: 150, spreadY: 100, duration: 900 })
+      }
+    }
+    return () => {
+      anims.forEach((a) => {
+        try {
+          a.revert()
+        } catch {
+          // ignore
+        }
+      })
+      cleanBurst?.()
+    }
+  }, [cerrada, cierre, miOpcion])
+
   if (terminada || estado === 'terminado') {
     return <ResultadoFinal ranking={ranking} apodo={apodo} identificado={identificado} />
   }
 
   if (!pregunta) {
-    const esperando = estado === 'esperando'
-    return (
-      <div className="flex flex-col items-center gap-4 text-center w-full max-w-md">
-        <p className="font-display text-3xl font-medium">Estás dentro, {apodo}</p>
-        <p className="text-ink-muted text-sm">
-          {esperando ? 'Esperando que el docente empiece la partida...' : 'Esperando la siguiente pregunta...'}
-        </p>
-        <Spinner />
-        {!esperando && ranking.length > 0 && <Ranking ranking={ranking} apodo={apodo} />}
-        {errorMsg && <p className="text-sm text-danger">{errorMsg}</p>}
-      </div>
-    )
+    return <EsperaLobby apodo={apodo} esperando={estado === 'esperando'} ranking={ranking} errorMsg={errorMsg} />
   }
 
   const acerto = cerrada && miOpcion !== null && miOpcion === cierre.correcta_index
   const limite = pregunta.tiempo_limite
-  const mostrarCuenta = !cerrada && segundos !== null
 
   return (
-    <div className="flex flex-col gap-6 w-full max-w-3xl">
-      <div className="flex flex-col gap-2">
-        <div className="flex items-baseline justify-between text-sm text-ink-muted">
+    <div ref={stageRef} className="flex flex-col gap-6 w-full max-w-3xl">
+      {!cerrada ? (
+        <JugadorCountdown
+          deadline={deadline}
+          tiempoLimite={limite}
+          preguntaIndex={pregunta.index}
+          totalPreguntas={pregunta.total}
+        />
+      ) : (
+        <div data-q-header="" className="flex items-baseline justify-between text-sm text-ink-muted">
           <span className="tnum">
             Pregunta {pregunta.index + 1} de {pregunta.total}
           </span>
-          {mostrarCuenta && <span className="font-display text-2xl text-clay-600 tnum leading-none">{segundos}s</span>}
         </div>
-        {mostrarCuenta && limite > 0 && (
-          <div className="h-0.5 w-full bg-line rounded-full overflow-hidden">
-            <div
-              className="h-full bg-clay-500 transition-[width] duration-300 ease-linear"
-              style={{ width: `${Math.min(100, (segundos / limite) * 100)}%` }}
-            />
-          </div>
-        )}
-      </div>
+      )}
 
-      <h2 className="font-display text-2xl md:text-4xl font-medium text-center leading-snug">{pregunta.pregunta}</h2>
+      <h2 data-q-title="" className="font-display text-2xl md:text-4xl font-medium text-center leading-snug">
+        {pregunta.pregunta}
+      </h2>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {pregunta.opciones.map((opcion, i) => {
@@ -548,14 +799,18 @@ function Partida({ apodo, estado, pregunta, deadline, respondio, miOpcion, cierr
           const o = OPCIONES_JUEGO[i % 4]
           const Icon = o.Icon
           let estilo = `${o.bg} ${o.text} ${o.hover}`
-          if (cerrada && !esCorrecta) estilo = 'bg-line text-ink-muted'
+          if (cerrada && !esCorrecta) estilo = 'bg-line text-ink-muted opacity-75'
           else if (!cerrada && respondio && !esMia) estilo = `${o.bg} ${o.text} opacity-40`
           return (
             <button
               key={i}
+              ref={(el) => {
+                optionRefs.current[i] = el
+              }}
+              data-q-option=""
               onClick={() => onResponder(i)}
               disabled={respondio || cerrada}
-              className={`${estilo} rounded-lg px-5 py-5 text-lg font-semibold text-left flex items-center gap-3.5 transition-colors disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
+              className={`${estilo} rounded-lg px-5 py-5 text-lg font-semibold text-left flex items-center gap-3.5 transition-[color,background-color,opacity,transform] duration-200 active:scale-[0.98] disabled:active:scale-100 disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
                 esCorrecta ? 'ring-2 ring-ink ring-offset-2 ring-offset-paper' : ''
               } ${esMia && !cerrada ? 'ring-2 ring-ink ring-offset-2 ring-offset-paper' : ''}`}
             >
@@ -588,7 +843,7 @@ function Partida({ apodo, estado, pregunta, deadline, respondio, miOpcion, cierr
 
       {cerrada && (
         <div className="flex flex-col gap-5 items-center">
-          <p className={`font-display text-2xl font-medium ${acerto ? 'text-moss-600' : 'text-ink'}`}>
+          <p ref={verdictRef} className={`font-display text-2xl font-medium ${acerto ? 'text-moss-600' : 'text-ink'}`}>
             {miOpcion === null
               ? respondio
                 ? 'Tu respuesta quedó registrada.'
@@ -605,14 +860,20 @@ function Partida({ apodo, estado, pregunta, deadline, respondio, miOpcion, cierr
 }
 
 function Ranking({ ranking, apodo, inicio = 0 }) {
+  const listRef = useRef(null)
   const ordenado = [...ranking].sort((a, b) => b.puntaje - a.puntaje)
+  const sig = ordenado.map((j) => `${j.apodo}:${j.puntaje}`).join('|')
+
+  useStagger(listRef, '[data-rank-row]', { y: 8, step: 40, duration: DURATION.fast, ease: EASE.out }, [sig])
+
   return (
     <div className="bg-surface border border-line rounded-lg w-full max-w-md p-5 text-left">
       <h3 className="text-xs font-medium text-ink-muted uppercase tracking-wide mb-2">Ranking</h3>
-      <ol className="divide-y divide-line text-sm">
+      <ol ref={listRef} className="divide-y divide-line text-sm">
         {ordenado.map((jugador, i) => (
           <li
             key={jugador.apodo}
+            data-rank-row=""
             className={`flex items-center gap-3 py-2.5 ${jugador.apodo === apodo ? 'font-semibold text-moss-700' : ''}`}
           >
             <span className="w-6 text-ink-faint tnum">{inicio + i + 1}</span>
@@ -627,26 +888,96 @@ function Ranking({ ranking, apodo, inicio = 0 }) {
 
 function ResultadoFinal({ ranking, apodo, identificado }) {
   const [mostrarPin, setMostrarPin] = useState(false)
+  const wrapRef = useRef(null)
   const ordenado = [...ranking].sort((a, b) => b.puntaje - a.puntaje)
   const podio = ordenado.slice(0, 3)
   const miPuesto = ordenado.findIndex((j) => j.apodo === apodo) + 1
+
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current
+    if (!wrap || prefersReducedMotion()) return undefined
+
+    const header = wrap.querySelector('[data-final-header]')
+    const rows = wrap.querySelectorAll('[data-podium-row]')
+    const scores = wrap.querySelectorAll('[data-podium-score]')
+    const anims = []
+
+    const tl = createTimeline({
+      defaults: { ease: EASE.out },
+      onComplete: utils.cleanInlineStyles,
+    })
+    if (header) {
+      tl.add(header, { opacity: [0, 1], translateY: [12, 0], duration: DURATION.normal }, 0)
+    }
+    if (rows.length) {
+      tl.add(
+        rows,
+        {
+          opacity: [0, 1],
+          translateY: [18, 0],
+          scale: [0.95, 1],
+          delay: stagger(110, { from: 'last' }),
+          ease: EASE.springSoft(),
+        },
+        120
+      )
+    }
+    anims.push(tl)
+
+    scores.forEach((el, idx) => {
+      const raw = el.getAttribute('data-podium-score')
+      const a = animateCountUp(el, raw, { duration: 760, delay: 220 + idx * 80 })
+      if (a) anims.push(a)
+    })
+
+    let cleanBurst = null
+    if (miPuesto >= 1 && miPuesto <= 3) {
+      const burstTimer = setTimeout(() => {
+        cleanBurst = celebrateBurst(wrap, { count: 40, spreadX: 220, spreadY: 150, duration: 1200 })
+      }, 360)
+      return () => {
+        clearTimeout(burstTimer)
+        cleanBurst?.()
+        anims.forEach((a) => {
+          try {
+            a.revert ? a.revert() : a.cancel()
+          } catch {
+            // ignore
+          }
+        })
+      }
+    }
+
+    return () => {
+      anims.forEach((a) => {
+        try {
+          a.revert ? a.revert() : a.cancel()
+        } catch {
+          // ignore
+        }
+      })
+    }
+  }, [miPuesto, podio.length])
+
   return (
-    <div className="flex flex-col items-center gap-6 w-full max-w-md">
-      <div className="text-center">
+    <div ref={wrapRef} className="flex flex-col items-center gap-6 w-full max-w-md">
+      <div data-final-header="" className="text-center">
         <p className="text-xs font-medium text-clay-600 uppercase tracking-wide mb-2">Resultados</p>
         <h2 className="font-display text-3xl font-medium">Fin de la partida</h2>
         {miPuesto > 0 && <p className="text-ink-muted text-sm mt-2">Quedaste en el puesto {miPuesto}.</p>}
       </div>
       <ol className="flex flex-col w-full bg-surface border border-line rounded-lg divide-y divide-line">
         {podio.map((jugador, i) => (
-          <li key={jugador.apodo} className="flex items-center gap-4 px-5 py-4">
+          <li key={jugador.apodo} data-podium-row="" className="flex items-center gap-4 px-5 py-4">
             <span className={`font-display text-4xl font-medium tnum w-10 ${i === 0 ? 'text-clay-600' : 'text-ink-faint'}`}>
               {i + 1}
             </span>
             <span className={`flex-1 truncate text-lg ${jugador.apodo === apodo ? 'font-semibold text-moss-700' : ''}`}>
               {jugador.apodo}
             </span>
-            <span className="font-display text-xl tnum">{jugador.puntaje} pts</span>
+            <span data-podium-score={`${jugador.puntaje} pts`} className="font-display text-xl tnum">
+              {jugador.puntaje} pts
+            </span>
           </li>
         ))}
       </ol>
