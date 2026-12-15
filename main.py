@@ -26,19 +26,23 @@ import cuestionarios
 import cursos as cursos_svc
 import estudiantes_carga
 import integraciones
+import periodos as periodos_svc
 from database import SessionLocal, get_db, init_db, get_db_info
 from models import (
     AccountUser, AppConfig, StudentProfile, AttemptHistory,
     Achievement, DailyStreak, AgentMessage, BannedNickname, GameSession,
     Cuestionario, ParticipacionJuego, RespuestaJuego, Curso, Matricula, IntegrationToken,
+    PeriodoAcademico,
 )
 from schemas import (
     StudentAttemptRequest, FeedbackResponse, StudentProgressResponse,
     StudentProfileResponse,
     ChatMessageRequest, ChatMessageResponse, IntentoEstudianteRequest,
+    AsistenteMensajeRequest, AsistenteMensajeResponse,
     LoginRequest, LoginResponse, MeResponse, RegistroEstudianteRequest,
     CrearDocenteRequest, DocenteResponse, ActualizarDocenteRequest,
     CuestionarioIn, CursoIn, UnirseCursoRequest, CambiarPasswordRequest,
+    CrearPeriodoRequest, ActualizarPeriodoRequest,
     CrearIntegrationTokenRequest, IntegrationTokenCreatedResponse, IntegrationTokenResponse,
     ActualizarIntegrationTokenRequest, IntegracionToggleRequest,
     KahootWebhookRequest, QuizizzWebhookRequest, ClasscraftWebhookRequest,
@@ -47,7 +51,7 @@ from schemas import (
     BannedNicknameRequest, BannedNicknameResponse,
 )
 from analytics import StudentAnalytics
-from ai_engine import get_ai_engine
+from ai_engine import DEFAULT_SYSTEM_PROMPT, get_ai_engine, normalizar_seccion
 
 logger = logging.getLogger("main")
 
@@ -91,6 +95,7 @@ def startup_event():
     db = SessionLocal()
     try:
         auth.seed_admin_if_needed(db)
+        periodos_svc.seed_periodo_inicial(db)
         cuestionarios.seed_cuestionario_ejemplo(db)
     finally:
         db.close()
@@ -596,25 +601,14 @@ def _procesar_intento(request: StudentAttemptRequest, db: Session, origen: Optio
 @app.get("/sistema/ia")
 def estado_ia(db: Session = Depends(get_db)):
     """Muestra el estado de la capa IA y si esta operativa."""
-    engine = get_ai_engine(db)
-    provider_ready = False
-    if engine.provider == "openai":
-        provider_ready = bool(engine.openai_api_key)
-    elif engine.provider == "openai_compatible":
-        provider_ready = bool(engine.ai_api_key)
-    elif engine.provider == "anthropic":
-        provider_ready = bool(engine.anthropic_api_key)
-    elif engine.provider == "gemini":
-        provider_ready = bool(engine.gemini_api_key)
-    elif engine.provider == "local_ollama":
-        provider_ready = bool(engine.ollama_base_url)
-
+    status = get_ai_engine(db).get_status()
     return {
-        "ai_enabled": engine.ai_enabled,
-        "provider": engine.provider,
-        "model": engine.model,
-        "provider_ready": provider_ready,
-        "modo_actual": "ia" if (engine.ai_enabled and provider_ready) else "reglas"
+        "ai_enabled": status["ai_enabled"],
+        "provider": status["provider"],
+        "model": status["model"],
+        "provider_ready": status["provider_ready"],
+        "modo_actual": status["modo_actual"],
+        "ai_system_prompt_custom_activo": status["ai_system_prompt_custom_activo"],
     }
 
 
@@ -1273,6 +1267,9 @@ def obtener_config_llm(db: Session = Depends(get_db)):
         anthropic_api_key=_mask_key(engine.anthropic_api_key),
         gemini_api_key=_mask_key(engine.gemini_api_key),
         ai_api_key=_mask_key(engine.ai_api_key),
+        ai_system_prompt=engine.system_prompt_custom or None,
+        ai_system_prompt_default=DEFAULT_SYSTEM_PROMPT,
+        ai_system_prompt_efectivo=engine.system_prompt,
     )
 
 
@@ -1296,6 +1293,8 @@ def actualizar_config_llm(request: LlmConfigUpdateRequest, db: Session = Depends
         _set("ai_model", request.ai_model)
     if request.ai_base_url is not None:
         _set("ai_base_url", request.ai_base_url.strip())
+    if request.ai_system_prompt is not None:
+        _set("ai_system_prompt", request.ai_system_prompt.strip())
 
     if request.api_key:
         proveedor_actual = (request.ai_provider or get_ai_engine(db).provider).lower()
@@ -1304,6 +1303,163 @@ def actualizar_config_llm(request: LlmConfigUpdateRequest, db: Session = Depends
 
     db.commit()
     return obtener_config_llm(db)
+
+
+
+# ============ PERÍODOS ACADÉMICOS ============
+
+def _periodo_o_404(db: Session, periodo_id: int) -> PeriodoAcademico:
+    periodo = db.query(PeriodoAcademico).filter(PeriodoAcademico.id == periodo_id).first()
+    if not periodo:
+        raise HTTPException(status_code=404, detail="El período académico no existe")
+    return periodo
+
+
+def _listar_periodos_respuesta(db: Session, *, incluir_cerrados: bool) -> dict:
+    q = db.query(PeriodoAcademico)
+    if not incluir_cerrados:
+        q = q.filter(PeriodoAcademico.activo.is_(True))
+    lista = q.order_by(
+        PeriodoAcademico.es_vigente.desc(),
+        PeriodoAcademico.activo.desc(),
+        PeriodoAcademico.id.desc(),
+    ).all()
+    vigente = periodos_svc.obtener_vigente(db)
+    return {
+        "periodos": periodos_svc.serializar(db, lista),
+        "vigente_id": vigente.id if vigente else None,
+    }
+
+
+@app.get("/periodos", dependencies=[Depends(require_docente)])
+def listar_periodos(
+    incluir_cerrados: bool = Query(False),
+    db: Session = Depends(get_db),
+):
+    """Períodos académicos visibles para docentes y admins (por defecto solo activos)."""
+    return _listar_periodos_respuesta(db, incluir_cerrados=incluir_cerrados)
+
+
+@app.get("/admin/periodos", dependencies=[Depends(require_admin)])
+def listar_periodos_admin(
+    incluir_cerrados: bool = Query(True),
+    db: Session = Depends(get_db),
+):
+    """Admin lista todos los períodos académicos (activos y cerrados) más `vigente_id`."""
+    return _listar_periodos_respuesta(db, incluir_cerrados=incluir_cerrados)
+
+
+@app.post("/admin/periodos", status_code=201, dependencies=[Depends(require_admin)])
+def crear_periodo(request: CrearPeriodoRequest, db: Session = Depends(get_db)):
+    """Admin crea un período académico. Si es el primero activo o pide `es_vigente=True`, queda vigente."""
+    error = periodos_svc.validar_datos(request.nombre, request.fecha_inicio, request.fecha_fin)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    nombre = request.nombre.strip()
+    if periodos_svc.buscar_por_nombre(db, nombre) is not None:
+        raise HTTPException(status_code=409, detail="Ya existe un período académico con ese nombre")
+
+    hay_activos = db.query(PeriodoAcademico.id).filter(PeriodoAcademico.activo.is_(True)).first() is not None
+    debe_ser_vigente = bool(request.es_vigente) or not hay_activos
+
+    periodo = PeriodoAcademico(
+        nombre=nombre,
+        fecha_inicio=periodos_svc.limpiar_fecha(request.fecha_inicio),
+        fecha_fin=periodos_svc.limpiar_fecha(request.fecha_fin),
+        es_vigente=False,
+        activo=True,
+    )
+    db.add(periodo)
+    db.flush()
+    if debe_ser_vigente:
+        periodos_svc.marcar_vigente(db, periodo, commit=False)
+    db.commit()
+    db.refresh(periodo)
+    return periodos_svc.serializar(db, [periodo])[0]
+
+
+@app.put("/admin/periodos/{periodo_id}", dependencies=[Depends(require_admin)])
+def actualizar_periodo(
+    periodo_id: int,
+    request: ActualizarPeriodoRequest,
+    db: Session = Depends(get_db),
+):
+    """Admin actualiza un período académico. Si cambia el nombre, sincroniza `Curso.periodo` en los cursos vinculados."""
+    periodo = _periodo_o_404(db, periodo_id)
+    campos = request.model_fields_set
+
+    nuevo_nombre = request.nombre if "nombre" in campos and request.nombre is not None else periodo.nombre
+    nueva_fecha_inicio = request.fecha_inicio if "fecha_inicio" in campos else periodo.fecha_inicio
+    nueva_fecha_fin = request.fecha_fin if "fecha_fin" in campos else periodo.fecha_fin
+
+    error = periodos_svc.validar_datos(nuevo_nombre, nueva_fecha_inicio, nueva_fecha_fin)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+
+    nuevo_nombre_limpio = nuevo_nombre.strip()
+    if periodos_svc.buscar_por_nombre(db, nuevo_nombre_limpio, excluir_id=periodo.id) is not None:
+        raise HTTPException(status_code=409, detail="Ya existe un período académico con ese nombre")
+
+    nuevo_activo = bool(request.activo) if ("activo" in campos and request.activo is not None) else bool(periodo.activo)
+    nuevo_vigente = (
+        bool(request.es_vigente)
+        if ("es_vigente" in campos and request.es_vigente is not None)
+        else bool(periodo.es_vigente)
+    )
+    if nuevo_vigente and not nuevo_activo:
+        if "es_vigente" in campos and request.es_vigente is True:
+            raise HTTPException(status_code=400, detail="Un período cerrado no puede ser vigente")
+        nuevo_vigente = False
+
+    nombre_anterior = periodo.nombre
+    periodo.nombre = nuevo_nombre_limpio
+    periodo.fecha_inicio = periodos_svc.limpiar_fecha(nueva_fecha_inicio)
+    periodo.fecha_fin = periodos_svc.limpiar_fecha(nueva_fecha_fin)
+    periodo.activo = nuevo_activo
+
+    if nuevo_vigente:
+        periodos_svc.marcar_vigente(db, periodo, commit=False)
+    else:
+        periodo.es_vigente = False
+
+    if periodo.nombre != nombre_anterior:
+        db.query(Curso).filter(Curso.periodo_id == periodo.id).update(
+            {Curso.periodo: periodo.nombre}, synchronize_session="fetch"
+        )
+
+    db.commit()
+    db.refresh(periodo)
+    return periodos_svc.serializar(db, [periodo])[0]
+
+
+@app.post("/admin/periodos/{periodo_id}/vigente", dependencies=[Depends(require_admin)])
+def marcar_periodo_vigente(periodo_id: int, db: Session = Depends(get_db)):
+    """Marca el período como vigente y activo, apagando `es_vigente` en todos los demás."""
+    periodo = _periodo_o_404(db, periodo_id)
+    periodos_svc.marcar_vigente(db, periodo)
+    db.refresh(periodo)
+    return periodos_svc.serializar(db, [periodo])[0]
+
+
+@app.post("/admin/periodos/{periodo_id}/cerrar", dependencies=[Depends(require_admin)])
+def cerrar_periodo(periodo_id: int, db: Session = Depends(get_db)):
+    """Cierra el período (`activo = false`, `es_vigente = false`)."""
+    periodo = _periodo_o_404(db, periodo_id)
+    periodo.activo = False
+    periodo.es_vigente = False
+    db.commit()
+    db.refresh(periodo)
+    return periodos_svc.serializar(db, [periodo])[0]
+
+
+@app.post("/admin/periodos/{periodo_id}/reabrir", dependencies=[Depends(require_admin)])
+def reabrir_periodo(periodo_id: int, db: Session = Depends(get_db)):
+    """Reabre un período cerrado (`activo = true`)."""
+    periodo = _periodo_o_404(db, periodo_id)
+    periodo.activo = True
+    db.commit()
+    db.refresh(periodo)
+    return periodos_svc.serializar(db, [periodo])[0]
 
 
 
@@ -1317,6 +1473,21 @@ def _resolver_docente(db: Session, docente_id: int) -> AccountUser:
     return u
 
 
+def _resolver_periodo_curso(
+    db: Session,
+    periodo_id: int,
+    *,
+    permitir_cerrado_id: Optional[int] = None,
+) -> PeriodoAcademico:
+    """Obtiene un período académico para asignar a un curso. 404 si no existe, 409 si está cerrado."""
+    periodo = db.query(PeriodoAcademico).filter(PeriodoAcademico.id == periodo_id).first()
+    if not periodo:
+        raise HTTPException(status_code=404, detail="El período académico no existe")
+    if not periodo.activo and (permitir_cerrado_id is None or periodo.id != permitir_cerrado_id):
+        raise HTTPException(status_code=409, detail="El período académico está cerrado")
+    return periodo
+
+
 def _curso_serializado(db: Session, curso: Curso) -> dict:
     return cursos_svc.serializar(db, [curso])[0]
 
@@ -1324,6 +1495,7 @@ def _curso_serializado(db: Session, curso: Curso) -> dict:
 @app.get("/docente/cursos")
 def listar_cursos(
     incluir_archivados: bool = Query(True),
+    periodo_id: Optional[int] = Query(None),
     user: AccountUser = Depends(require_docente), db: Session = Depends(get_db),
 ):
     """Cursos propios (el admin ve todos). Los archivados llevan `activo: false`."""
@@ -1332,6 +1504,8 @@ def listar_cursos(
         q = q.filter(Curso.docente_id == user.id)
     if not incluir_archivados:
         q = q.filter(Curso.activo.is_(True))
+    if periodo_id is not None:
+        q = q.filter(Curso.periodo_id == periodo_id)
     return cursos_svc.serializar(db, q.order_by(Curso.activo.desc(), Curso.creado_en.desc(), Curso.id.desc()).all())
 
 
@@ -1339,7 +1513,9 @@ def listar_cursos(
 def crear_curso(request: CursoIn, user: AccountUser = Depends(require_docente), db: Session = Depends(get_db)):
     """Crea un curso con un código de inscripción nuevo. Solo el admin puede indicar `docente_id`
     (si no, el curso queda a nombre de quien lo crea)."""
-    error = cursos_svc.validar_datos(request.nombre, request.paralelo, request.periodo)
+    error = cursos_svc.validar_datos(
+        request.nombre, request.paralelo, None if request.periodo_id is not None else request.periodo
+    )
     if error:
         raise HTTPException(status_code=422, detail=error)
     docente_id = user.id
@@ -1347,9 +1523,22 @@ def crear_curso(request: CursoIn, user: AccountUser = Depends(require_docente), 
         if user.role != "admin":
             raise HTTPException(status_code=403, detail="Solo un admin puede asignar el curso a otro docente")
         docente_id = _resolver_docente(db, request.docente_id).id
+
+    periodo_id: Optional[int] = None
+    periodo_nombre = cursos_svc.limpiar(request.periodo)
+    if request.periodo_id is not None:
+        periodo_obj = _resolver_periodo_curso(db, request.periodo_id)
+        periodo_id = periodo_obj.id
+        periodo_nombre = periodo_obj.nombre
+    elif periodo_nombre:
+        coincidencia = periodos_svc.buscar_por_nombre(db, periodo_nombre)
+        if coincidencia and coincidencia.activo:
+            periodo_id = coincidencia.id
+            periodo_nombre = coincidencia.nombre
+
     curso = Curso(
         nombre=request.nombre.strip(), paralelo=cursos_svc.limpiar(request.paralelo),
-        periodo=cursos_svc.limpiar(request.periodo), docente_id=docente_id, activo=True,
+        periodo=periodo_nombre, periodo_id=periodo_id, docente_id=docente_id, activo=True,
         codigo_inscripcion=cursos_svc.generar_codigo_unico(db),
     )
     db.add(curso)
@@ -1372,8 +1561,30 @@ def actualizar_curso(
     campos = request.model_fields_set
     nombre = request.nombre if "nombre" in campos and request.nombre is not None else curso.nombre
     paralelo = request.paralelo if "paralelo" in campos else curso.paralelo
-    periodo = request.periodo if "periodo" in campos else curso.periodo
-    error = cursos_svc.validar_datos(nombre, paralelo, periodo)
+
+    nuevo_periodo_id = curso.periodo_id
+    nuevo_periodo = curso.periodo
+    if "periodo_id" in campos:
+        if request.periodo_id is not None:
+            periodo_obj = _resolver_periodo_curso(db, request.periodo_id, permitir_cerrado_id=curso.periodo_id)
+            nuevo_periodo_id = periodo_obj.id
+            nuevo_periodo = periodo_obj.nombre
+        else:
+            nuevo_periodo_id = None
+            nuevo_periodo = cursos_svc.limpiar(request.periodo) if "periodo" in campos else None
+    elif "periodo" in campos:
+        nuevo_periodo = cursos_svc.limpiar(request.periodo)
+        if nuevo_periodo:
+            coincidencia = periodos_svc.buscar_por_nombre(db, nuevo_periodo)
+            if coincidencia and coincidencia.activo:
+                nuevo_periodo_id = coincidencia.id
+                nuevo_periodo = coincidencia.nombre
+            else:
+                nuevo_periodo_id = None
+        else:
+            nuevo_periodo_id = None
+
+    error = cursos_svc.validar_datos(nombre, paralelo, nuevo_periodo)
     if error:
         raise HTTPException(status_code=422, detail=error)
     if "docente_id" in campos and request.docente_id != curso.docente_id:
@@ -1382,7 +1593,10 @@ def actualizar_curso(
         curso.docente_id = _resolver_docente(db, request.docente_id).id if request.docente_id is not None else None
     if "activo" in campos and request.activo is not None:
         curso.activo = bool(request.activo)
-    curso.nombre, curso.paralelo, curso.periodo = nombre.strip(), cursos_svc.limpiar(paralelo), cursos_svc.limpiar(periodo)
+    curso.nombre = nombre.strip()
+    curso.paralelo = cursos_svc.limpiar(paralelo)
+    curso.periodo = cursos_svc.limpiar(nuevo_periodo)
+    curso.periodo_id = nuevo_periodo_id
     db.commit()
     db.refresh(curso)
     return _curso_serializado(db, curso)
@@ -2861,6 +3075,608 @@ def chatbot_mensaje(
     )
 
 
+def _clave_conversacion_usuario(user: AccountUser) -> str:
+    """Clave de memoria en `AgentMessage` para cualquier rol autenticado."""
+    if user.role == "estudiante":
+        return auth.student_id_de_usuario(user.username)
+    return f"staff_{user.id}"
+
+
+def _resumen_cuestionarios_asistente(db: Session, user: AccountUser) -> dict:
+    """Resumen en vivo de cuestionarios visibles para el docente (propios + ejemplos) o admin (todos)."""
+    q = db.query(Cuestionario)
+    if user.role != "admin":
+        q = q.filter((Cuestionario.docente_id == user.id) | (Cuestionario.es_ejemplo.is_(True)))
+    lista = q.order_by(
+        Cuestionario.es_ejemplo.desc(), Cuestionario.actualizado_en.desc(), Cuestionario.id.desc()
+    ).all()
+    ejemplos = sum(1 for c in lista if c.es_ejemplo)
+    propios = sum(1 for c in lista if not c.es_ejemplo)
+    recientes = [
+        {
+            "id": c.id,
+            "titulo": c.titulo,
+            "materia": c.materia,
+            "total_preguntas": len(c.preguntas or []),
+            "es_ejemplo": bool(c.es_ejemplo),
+        }
+        for c in lista[:5]
+    ]
+    return {
+        "total": len(lista),
+        "propios": propios,
+        "ejemplos": ejemplos,
+        "recientes": recientes,
+    }
+
+
+def _resumen_juegos_asistente(db: Session, user: AccountUser) -> dict:
+    """Resumen en vivo de partidas en vivo / historial (propias para docente, todas para admin)."""
+    q = db.query(GameSession).filter(GameSession.preguntas_json.isnot(None))
+    if user.role != "admin":
+        q = q.filter(GameSession.creado_por == user.username)
+    juegos = q.order_by(GameSession.creado_en.desc()).all()
+    en_curso = sum(1 for j in juegos if j.estado in ("lobby", "jugando"))
+    terminados = sum(1 for j in juegos if j.estado == "terminado")
+    top = juegos[:5]
+    counts: dict[str, int] = {}
+    if top:
+        pins = [j.id for j in top]
+        for pin, total_p in (
+            db.query(ParticipacionJuego.pin, func.count(ParticipacionJuego.id))
+            .filter(ParticipacionJuego.pin.in_(pins))
+            .group_by(ParticipacionJuego.pin)
+            .all()
+        ):
+            counts[pin] = int(total_p or 0)
+    recientes = [
+        {
+            "pin": j.id,
+            "titulo": j.titulo or "Partida sin título",
+            "estado": _ESTADO_PUBLICO.get(j.estado, j.estado),
+            "participantes": counts.get(j.id, 0),
+            "fecha": (j.terminado_en or j.creado_en).isoformat() if (j.terminado_en or j.creado_en) else None,
+        }
+        for j in top
+    ]
+    return {
+        "total": len(juegos),
+        "en_curso": en_curso,
+        "terminados": terminados,
+        "recientes": recientes,
+    }
+
+
+def _resumen_periodos_asistente(db: Session) -> dict:
+    """Resumen en vivo de períodos académicos (vigente, activos, cerrados y lista)."""
+    periodos = (
+        db.query(PeriodoAcademico)
+        .order_by(PeriodoAcademico.es_vigente.desc(), PeriodoAcademico.activo.desc(), PeriodoAcademico.id.desc())
+        .all()
+    )
+    vigente = next((p.nombre for p in periodos if p.es_vigente), None)
+    activos = sum(1 for p in periodos if p.activo)
+    cerrados = len(periodos) - activos
+    return {
+        "vigente": vigente,
+        "activos": activos,
+        "cerrados": cerrados,
+        "total": len(periodos),
+        "lista": [
+            {"nombre": p.nombre, "es_vigente": bool(p.es_vigente), "activo": bool(p.activo)}
+            for p in periodos[:8]
+        ],
+    }
+
+
+def _resumen_cursos_asistente(db: Session, user: AccountUser) -> dict:
+    """Resumen en vivo de cursos activos y archivados (del docente o globales para admin)."""
+    q = db.query(Curso)
+    if user.role != "admin":
+        q = q.filter(Curso.docente_id == user.id)
+    cursos = q.order_by(Curso.activo.desc(), Curso.id.desc()).all()
+    activos = [c for c in cursos if c.activo]
+    archivados = len(cursos) - len(activos)
+    return {
+        "activos": len(activos),
+        "archivados": archivados,
+        "total": len(cursos),
+        "nombres_recientes": [
+            f"{c.nombre}{' ' + c.paralelo if c.paralelo else ''}".strip()
+            for c in activos[:5]
+        ],
+    }
+
+
+def _resumen_integraciones_asistente(db: Session) -> dict:
+    """Resumen en vivo de integraciones externas, tokens de servicio activos y moderación (admin)."""
+    habilitadas = [
+        integraciones.PLATAFORMAS[p]["nombre"]
+        for p in integraciones.PLATAFORMAS
+        if integraciones.esta_habilitada(db, p)
+    ]
+    ahora = datetime.utcnow()
+    tokens_activos = (
+        db.query(IntegrationToken)
+        .filter(IntegrationToken.revocado.is_(False), IntegrationToken.expira_en >= ahora)
+        .count()
+    )
+    palabras_prohibidas = db.query(BannedNickname).count()
+    return {
+        "habilitadas": habilitadas,
+        "disponibles": [integraciones.PLATAFORMAS[p]["nombre"] for p in integraciones.PLATAFORMAS],
+        "tokens_activos": tokens_activos,
+        "palabras_prohibidas": palabras_prohibidas,
+    }
+
+
+def _construir_contexto_estudiante_asistente(
+    db: Session,
+    user: AccountUser,
+    seccion_actual: Optional[str] = None,
+) -> tuple[dict, str]:
+    estudiante = _perfil_estudiante(db, user)
+    student_id = estudiante.student_id
+    seccion_norm = normalizar_seccion(seccion_actual, rol="estudiante")
+
+    total_intentos = db.query(AttemptHistory).filter(
+        AttemptHistory.student_id == student_id
+    ).count()
+
+    intentos_recientes = db.query(AttemptHistory).filter(
+        AttemptHistory.student_id == student_id
+    ).order_by(AttemptHistory.fecha.desc(), AttemptHistory.id.desc()).limit(3).all()
+
+    cursos_est_rows = (
+        db.query(Curso)
+        .join(Matricula, Matricula.curso_id == Curso.id)
+        .filter(Matricula.student_id == student_id, Curso.activo.is_(True))
+        .order_by(Curso.id.desc())
+        .all()
+    )
+    cursos_inscritos = [
+        f"{c.nombre}{' ' + c.paralelo if c.paralelo else ''}".strip()
+        for c in cursos_est_rows[:6]
+    ]
+
+    analisis_tendencia = StudentAnalytics.analizar_tendencia(db, student_id)
+    patrones = StudentAnalytics.detectar_patrones_error(db, student_id)
+    promedio = StudentAnalytics.calcular_promedio_desempeno(db, student_id)
+    diagnostico = StudentAnalytics.diagnosticar_estudiante(db, student_id)
+    errores_frecuentes = patrones["errores_frecuentes"]
+    tendencia = analisis_tendencia["tendencia"]
+
+    contexto_parts = []
+    if estudiante.nombre:
+        contexto_parts.append(f"Nombre: {estudiante.nombre}")
+    contexto_parts.append(f"Nivel: {estudiante.nivel_actual}")
+    contexto_parts.append(f"Puntos totales: {estudiante.puntos_totales}")
+    contexto_parts.append(f"Racha: {estudiante.racha_dias}")
+    if total_intentos > 0:
+        contexto_parts.append(f"Intentos: {total_intentos}")
+        contexto_parts.append(f"Promedio: {promedio}")
+        contexto_parts.append(f"Tendencia: {tendencia}")
+        contexto_parts.append(
+            "Ultimos puntajes: " + ", ".join(str(int(x.puntaje)) for x in intentos_recientes)
+        )
+    if errores_frecuentes:
+        contexto_parts.append("Errores frecuentes: " + ", ".join(errores_frecuentes))
+    perfil_vel = diagnostico.get("perfil_velocidad") or {}
+    if perfil_vel.get("perfil") and perfil_vel.get("perfil") != "sin_datos":
+        contexto_parts.append(f"Ritmo: {perfil_vel['etiqueta']}")
+    if diagnostico.get("plan_estudio"):
+        contexto_parts.append(f"Prioridad: {diagnostico['plan_estudio'][0]['titulo']}")
+    if seccion_actual:
+        contexto_parts.append(f"Sección: {seccion_norm}")
+
+    contexto_texto = " | ".join(contexto_parts)
+    perfil_estudiante = {
+        "nombre": estudiante.nombre,
+        "nivel_actual": estudiante.nivel_actual,
+        "promedio": promedio,
+        "tendencia": tendencia,
+        "errores_frecuentes": errores_frecuentes,
+        "racha_dias": estudiante.racha_dias,
+        "puntos_totales": estudiante.puntos_totales,
+        "total_intentos": total_intentos,
+        "plan_estudio": diagnostico["plan_estudio"],
+        "dominio_temas": diagnostico["dominio_temas"],
+        "errores_detallados": diagnostico["errores_detallados"],
+        "perfil_velocidad": diagnostico["perfil_velocidad"],
+        "diagnostico": diagnostico,
+        "cursos_inscritos": cursos_inscritos,
+        "seccion_actual": seccion_norm,
+    }
+    return perfil_estudiante, contexto_texto
+
+
+def _construir_contexto_docente_asistente(
+    db: Session,
+    user: AccountUser,
+    curso_id: Optional[int],
+    seccion_actual: Optional[str],
+) -> tuple[dict, str]:
+    curso_filtro_obj = None
+    if curso_id is not None:
+        # Estricto RBAC: un docente solo puede consultar sus propios cursos (403 si es de otro, 404 si no existe)
+        curso_filtro_obj = _curso_o_error(db, curso_id, user)
+
+    cursos_docente = (
+        db.query(Curso)
+        .filter(Curso.docente_id == user.id, Curso.activo.is_(True))
+        .order_by(Curso.id.desc())
+        .all()
+    )
+    cursos_info = [
+        {
+            "id": c.id,
+            "nombre": c.nombre,
+            "paralelo": c.paralelo,
+            "periodo": c.periodo,
+            "matriculados": db.query(Matricula).filter(Matricula.curso_id == c.id).count(),
+        }
+        for c in cursos_docente
+    ]
+
+    if curso_filtro_obj is not None:
+        ids = cursos_svc.ids_matriculados(db, curso_filtro_obj.id)
+    else:
+        ids = sorted(_ids_estudiantes_de_docente(db, user.id))
+
+    intentos_por_est = _intentos_por_estudiantes(db, ids)
+    resumenes = [
+        r for r in (_resumen_individual(db, sid, intentos_por_est.get(sid, [])) for sid in ids)
+        if r is not None
+    ]
+    diagnostico_curso = StudentAnalytics.analizar_curso(resumenes, intentos_por_est)
+
+    alertas = []
+    sin_actividad = []
+    perfiles_vel = {"impulsivos": 0, "bloqueados": 0, "fluidos": 0, "reflexivos": 0, "equilibrados": 0}
+    mapa_vel = {
+        "impulsivo": "impulsivos",
+        "bloqueado": "bloqueados",
+        "fluido": "fluidos",
+        "reflexivo": "reflexivos",
+        "equilibrado": "equilibrados",
+    }
+    for r in resumenes:
+        intentos_est = intentos_por_est.get(r["student_id"], [])
+        errores_det = StudentAnalytics.analizar_errores_detallado(intentos_est)
+        perfil_vel = r.get("perfil_velocidad") or StudentAnalytics.analizar_perfil_velocidad(intentos_est)
+        clave_vel = mapa_vel.get((perfil_vel or {}).get("perfil"))
+        if clave_vel:
+            perfiles_vel[clave_vel] += 1
+        evaluacion = StudentAnalytics.evaluar_riesgo_estudiante(r, intentos_est, errores_det, perfil_vel)
+        if not evaluacion:
+            continue
+        item = {
+            **r,
+            "tipo_alerta": evaluacion["tipo"],
+            "severidad": evaluacion["severidad"],
+            "puntaje_riesgo": evaluacion["puntaje_riesgo"],
+            "motivos": evaluacion["motivos"],
+            "razones": evaluacion["razones"],
+            "accion_sugerida": evaluacion["accion_sugerida"],
+        }
+        if evaluacion["tipo"] == "sin_actividad":
+            sin_actividad.append(item)
+        else:
+            alertas.append(item)
+
+    alertas.sort(key=lambda a: (-a["puntaje_riesgo"], a["promedio"]))
+    resumen_severidad = {
+        "alta": sum(1 for a in alertas if a["severidad"] == "alta"),
+        "media": sum(1 for a in alertas if a["severidad"] == "media"),
+        "baja": sum(1 for a in alertas if a["severidad"] == "baja"),
+    }
+
+    curso_filtro_info = (
+        {
+            "id": curso_filtro_obj.id,
+            "nombre": curso_filtro_obj.nombre,
+            "paralelo": curso_filtro_obj.paralelo,
+            "periodo": curso_filtro_obj.periodo,
+        }
+        if curso_filtro_obj is not None
+        else None
+    )
+
+    seccion_norm = normalizar_seccion(seccion_actual, rol="docente")
+    cuestionarios_resumen = _resumen_cuestionarios_asistente(db, user)
+    juegos_resumen = _resumen_juegos_asistente(db, user)
+    periodos_resumen = _resumen_periodos_asistente(db)
+    cursos_resumen = _resumen_cursos_asistente(db, user)
+
+    contexto_parts = ["Rol: docente"]
+    if curso_filtro_info:
+        contexto_parts.append(f"Curso: {curso_filtro_info['nombre']}")
+    else:
+        contexto_parts.append(f"Cursos activos: {len(cursos_info)}")
+    contexto_parts.append(
+        f"Evaluados: {diagnostico_curso['estudiantes_evaluados']}/{len(resumenes)}"
+    )
+    contexto_parts.append(f"Promedio: {diagnostico_curso['promedio_curso']}")
+    contexto_parts.append(f"Alertas: {len(alertas)} (alta: {resumen_severidad['alta']})")
+    if diagnostico_curso["dominio_temas"]:
+        peor = diagnostico_curso["dominio_temas"][0]
+        contexto_parts.append(f"Tema más débil: {peor['tema']} ({peor['promedio']})")
+    if seccion_actual:
+        contexto_parts.append(f"Sección: {seccion_norm}")
+
+    contexto_rol = {
+        "usuario": user.username,
+        "curso_filtro": curso_filtro_info,
+        "cursos": cursos_info,
+        "total_estudiantes": len(resumenes),
+        "estudiantes_evaluados": diagnostico_curso["estudiantes_evaluados"],
+        "estudiantes_sin_intentos": diagnostico_curso["estudiantes_sin_intentos"],
+        "promedio_curso": diagnostico_curso["promedio_curso"],
+        "alertas": alertas,
+        "estudiantes_sin_actividad": sin_actividad,
+        "resumen_severidad": resumen_severidad,
+        "dominio_temas": diagnostico_curso["dominio_temas"],
+        "grupos_refuerzo": diagnostico_curso["grupos_refuerzo"],
+        "participacion": diagnostico_curso["participacion"],
+        "perfiles_velocidad": perfiles_vel,
+        "destacados": diagnostico_curso["destacados"],
+        "recomendaciones_docente": diagnostico_curso["recomendaciones_docente"],
+        "cuestionarios_resumen": cuestionarios_resumen,
+        "juegos_resumen": juegos_resumen,
+        "periodos_resumen": periodos_resumen,
+        "cursos_resumen": cursos_resumen,
+        "seccion_actual": seccion_norm,
+    }
+    return contexto_rol, " | ".join(contexto_parts)
+
+
+def _construir_contexto_admin_asistente(
+    db: Session,
+    user: AccountUser,
+    engine,
+    seccion_actual: Optional[str],
+) -> tuple[dict, str]:
+    seccion_norm = normalizar_seccion(seccion_actual, rol="admin")
+    vigente = periodos_svc.obtener_vigente(db)
+    periodos_resumen = _resumen_periodos_asistente(db)
+    total_periodos = periodos_resumen["total"]
+    periodos_activos = periodos_resumen["activos"]
+    periodos_cerrados = periodos_resumen["cerrados"]
+
+    cursos_resumen = _resumen_cursos_asistente(db, user)
+    cursos_totales = cursos_resumen["total"]
+    cursos_activos = cursos_resumen["activos"]
+
+    cuestionarios_resumen = _resumen_cuestionarios_asistente(db, user)
+    juegos_resumen = _resumen_juegos_asistente(db, user)
+    integraciones_resumen = _resumen_integraciones_asistente(db)
+
+    total_docentes = db.query(AccountUser).filter(AccountUser.role == "docente").count()
+    docentes_activos = db.query(AccountUser).filter(
+        AccountUser.role == "docente", AccountUser.activo.is_(True)
+    ).count()
+    total_admins = db.query(AccountUser).filter(AccountUser.role == "admin").count()
+
+    perfiles = db.query(StudentProfile).all()
+    ids = [p.student_id for p in perfiles]
+    total_estudiantes = len(ids)
+    total_intentos = db.query(AttemptHistory).count()
+
+    intentos_por_est = _intentos_por_estudiantes(db, ids)
+    resumenes = [
+        r for r in (_resumen_individual(db, sid, intentos_por_est.get(sid, [])) for sid in ids)
+        if r is not None
+    ]
+    diag_global = StudentAnalytics.analizar_curso(resumenes, intentos_por_est)
+
+    alertas = []
+    sin_actividad = 0
+    perfiles_vel = {"impulsivos": 0, "bloqueados": 0, "fluidos": 0, "reflexivos": 0, "equilibrados": 0}
+    mapa_vel = {
+        "impulsivo": "impulsivos",
+        "bloqueado": "bloqueados",
+        "fluido": "fluidos",
+        "reflexivo": "reflexivos",
+        "equilibrado": "equilibrados",
+    }
+    for r in resumenes:
+        intentos_est = intentos_por_est.get(r["student_id"], [])
+        errores_det = StudentAnalytics.analizar_errores_detallado(intentos_est)
+        perfil_vel = r.get("perfil_velocidad") or StudentAnalytics.analizar_perfil_velocidad(intentos_est)
+        clave_vel = mapa_vel.get((perfil_vel or {}).get("perfil"))
+        if clave_vel:
+            perfiles_vel[clave_vel] += 1
+        evaluacion = StudentAnalytics.evaluar_riesgo_estudiante(r, intentos_est, errores_det, perfil_vel)
+        if not evaluacion:
+            continue
+        if evaluacion["tipo"] == "sin_actividad":
+            sin_actividad += 1
+        else:
+            alertas.append({
+                "student_id": r["student_id"],
+                "usuario": r.get("usuario"),
+                "nombre": r.get("nombre") or r.get("usuario") or r["student_id"],
+                "promedio": r["promedio"],
+                "severidad": evaluacion["severidad"],
+                "puntaje_riesgo": evaluacion["puntaje_riesgo"],
+                "accion_sugerida": evaluacion["accion_sugerida"],
+            })
+    alertas.sort(key=lambda a: (-a["puntaje_riesgo"], a["promedio"]))
+
+    ia_status = engine.get_status()
+    periodo_info = (
+        {
+            "id": vigente.id,
+            "nombre": vigente.nombre,
+            "fecha_inicio": vigente.fecha_inicio,
+            "fecha_fin": vigente.fecha_fin,
+        }
+        if vigente
+        else None
+    )
+
+    alertas_globales = {
+        "total_alertas": len(alertas),
+        "alta": sum(1 for a in alertas if a["severidad"] == "alta"),
+        "media": sum(1 for a in alertas if a["severidad"] == "media"),
+        "baja": sum(1 for a in alertas if a["severidad"] == "baja"),
+        "sin_actividad": sin_actividad,
+        "top_riesgo": alertas[:5],
+    }
+
+    contexto_parts = [
+        "Rol: admin",
+        f"Período: {periodo_info['nombre'] if periodo_info else 'sin vigente'}",
+        f"Cursos activos: {cursos_activos}/{cursos_totales}",
+        f"Docentes: {docentes_activos}/{total_docentes}",
+        f"Estudiantes: {total_estudiantes}",
+        f"Cuestionarios: {cuestionarios_resumen['total']}",
+        f"Partidas: {juegos_resumen['total']}",
+        f"Alertas: {alertas_globales['total_alertas']}",
+        f"IA: {ia_status['modo_actual']}",
+    ]
+    if seccion_actual:
+        contexto_parts.append(f"Sección: {seccion_norm}")
+
+    contexto_rol = {
+        "usuario": user.username,
+        "periodo_vigente": periodo_info,
+        "total_periodos": total_periodos,
+        "periodos_activos": periodos_activos,
+        "periodos_cerrados": periodos_cerrados,
+        "periodos_resumen": periodos_resumen,
+        "cursos_activos": cursos_activos,
+        "cursos_totales": cursos_totales,
+        "cursos_resumen": cursos_resumen,
+        "cuestionarios_resumen": cuestionarios_resumen,
+        "juegos_resumen": juegos_resumen,
+        "integraciones_resumen": integraciones_resumen,
+        "palabras_prohibidas": integraciones_resumen["palabras_prohibidas"],
+        "total_docentes": total_docentes,
+        "docentes_activos": docentes_activos,
+        "total_admins": total_admins,
+        "total_estudiantes": total_estudiantes,
+        "estudiantes_evaluados": diag_global["estudiantes_evaluados"],
+        "estudiantes_sin_intentos": diag_global["estudiantes_sin_intentos"],
+        "total_intentos": total_intentos,
+        "promedio_global": diag_global["promedio_curso"],
+        "alertas": alertas,
+        "alertas_globales": alertas_globales,
+        "dominio_temas": diag_global["dominio_temas"],
+        "temas_debiles_globales": diag_global["dominio_temas"][:5],
+        "grupos_refuerzo": diag_global["grupos_refuerzo"],
+        "participacion": diag_global["participacion"],
+        "perfiles_velocidad": perfiles_vel,
+        "recomendaciones_docente": diag_global["recomendaciones_docente"],
+        "ia_status": ia_status,
+        "seccion_actual": seccion_norm,
+    }
+    return contexto_rol, " | ".join(contexto_parts)
+
+
+@app.post(
+    "/asistente/mensaje",
+    response_model=AsistenteMensajeResponse,
+    dependencies=[Depends(_rate_limit("asistente", 30, 60))],
+)
+def asistente_mensaje(
+    request: AsistenteMensajeRequest,
+    user: AccountUser = Depends(require_sesion),
+    db: Session = Depends(get_db),
+):
+    """Asistente multi-rol con memoria conversacional (estudiante, docente y admin)."""
+    if user.role == "estudiante" and user.debe_cambiar_password:
+        raise HTTPException(status_code=403, detail=MENSAJE_CAMBIAR_PASSWORD)
+
+    mensaje = request.mensaje.strip()
+    if not mensaje:
+        raise HTTPException(status_code=422, detail="El mensaje no puede estar vacío")
+
+    engine = get_ai_engine(db)
+
+    # Construir contexto ANTES de persistir el turno para que un curso_id inválido (403/404) no ensucie el historial.
+    if user.role == "estudiante":
+        contexto_rol, contexto_texto = _construir_contexto_estudiante_asistente(
+            db, user, request.seccion_actual
+        )
+    elif user.role == "docente":
+        contexto_rol, contexto_texto = _construir_contexto_docente_asistente(
+            db, user, request.curso_id, request.seccion_actual
+        )
+    elif user.role == "admin":
+        contexto_rol, contexto_texto = _construir_contexto_admin_asistente(
+            db, user, engine, request.seccion_actual
+        )
+    else:
+        raise HTTPException(status_code=403, detail="Rol no autorizado para el asistente")
+
+    conv_key = _clave_conversacion_usuario(user)
+
+    db.add(AgentMessage(
+        student_id=conv_key,
+        rol="user",
+        mensaje=mensaje,
+        fecha=datetime.utcnow(),
+    ))
+    db.commit()
+
+    historial_db = (
+        db.query(AgentMessage)
+        .filter(AgentMessage.student_id == conv_key)
+        .order_by(AgentMessage.fecha.desc(), AgentMessage.id.desc())
+        .limit(8)
+        .all()
+    )
+    historial = [
+        {"rol": item.rol, "mensaje": item.mensaje}
+        for item in reversed(historial_db)
+    ]
+
+    resultado = engine.generate_assistant_response(
+        mensaje=mensaje,
+        rol=user.role,
+        contexto_rol=contexto_rol,
+        historial=historial,
+        contexto_texto=contexto_texto,
+    )
+
+    db.add(AgentMessage(
+        student_id=conv_key,
+        rol="assistant",
+        mensaje=resultado["respuesta"],
+        fecha=datetime.utcnow(),
+    ))
+    db.commit()
+
+    return AsistenteMensajeResponse(
+        respuesta=resultado["respuesta"],
+        fuente=resultado["fuente"],
+        rol=user.role,
+        historial_usado=len(historial),
+        contexto=contexto_texto,
+        prompt_personalizado=bool(engine.system_prompt_custom),
+    )
+
+
+@app.delete("/asistente/historial")
+def limpiar_historial_asistente(
+    user: AccountUser = Depends(require_sesion),
+    db: Session = Depends(get_db),
+):
+    """Limpia la memoria conversacional del usuario autenticado (nueva conversación)."""
+    if user.role == "estudiante" and user.debe_cambiar_password:
+        raise HTTPException(status_code=403, detail=MENSAJE_CAMBIAR_PASSWORD)
+
+    conv_key = _clave_conversacion_usuario(user)
+    eliminados = (
+        db.query(AgentMessage)
+        .filter(AgentMessage.student_id == conv_key)
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+    return {"detail": "Historial limpiado", "eliminados": eliminados}
+
+
 
 # ============ CARGA MASIVA DE RESULTADOS (EXCEL/CSV, docente/admin) ============
 
@@ -3196,8 +4012,8 @@ FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
 # Primer segmento de las rutas de API: el fallback de la SPA NUNCA responde ahí
 # (un GET a un endpoint solo-POST debe seguir dando 405/404, no el index.html).
 _PREFIJOS_API = {
-    "api", "auth", "admin", "docente", "estudiante", "chatbot", "integraciones",
-    "sistema", "juegos", "ws", "docs", "redoc", "openapi.json",
+    "api", "auth", "admin", "docente", "estudiante", "chatbot", "asistente", "integraciones",
+    "sistema", "juegos", "periodos", "ws", "docs", "redoc", "openapi.json",
 }
 
 

@@ -31,6 +31,17 @@ def _limpiar_etiqueta(texto: str) -> str:
     return re.sub(r"\s+", " ", str(texto or "").strip())
 
 
+def _deduplicar_etiqueta(texto: str) -> str:
+    """Colapsa etiquetas redundantes como 'Matemáticas - Matemáticas' en 'Matemáticas'."""
+    limpia = _limpiar_etiqueta(texto)
+    if not limpia:
+        return ""
+    partes = re.split(r"\s*[-–—]\s*", limpia)
+    if len(partes) == 2 and partes[0] and _normalizar_clave(partes[0]) == _normalizar_clave(partes[1]):
+        return _elegir_mejor_etiqueta(partes[0], partes[1])
+    return limpia
+
+
 def _parsear_errores(errores_raw: Any) -> List[str]:
     """Extrae una lista segura de errores no vacíos desde JSON o lista Python."""
     if not errores_raw:
@@ -434,8 +445,8 @@ class StudentAnalytics:
         grupos: Dict[tuple[str, str], Dict[str, Any]] = {}
 
         for intento in _orden_cronologico(intentos):
-            materia_lbl = _limpiar_etiqueta(intento.materia or intento.tema or "General") or "General"
-            tema_lbl = _limpiar_etiqueta(intento.tema or intento.materia or "General") or "General"
+            materia_lbl = _deduplicar_etiqueta(intento.materia or intento.tema or "General") or "General"
+            tema_lbl = _deduplicar_etiqueta(intento.tema or intento.materia or "General") or "General"
             clave = (_normalizar_clave(materia_lbl), _normalizar_clave(tema_lbl))
             if clave not in grupos:
                 grupos[clave] = {
@@ -818,7 +829,7 @@ class StudentAnalytics:
         """
         Genera feedback pedagógico determinista, específico y accionable (sin IA).
         """
-        etiqueta_tema = _limpiar_etiqueta(tema or materia or "")
+        etiqueta_tema = _deduplicar_etiqueta(tema or materia or "")
         en_tema = f" en {etiqueta_tema}" if etiqueta_tema else ""
         partes_msg: List[str] = []
 
@@ -1077,15 +1088,15 @@ class StudentAnalytics:
                     temas_curso[clave]["estudiantes_debiles"].append(
                         {
                             "student_id": sid,
-                            "nombre": est.get("nombre") or sid,
+                            "nombre": est.get("nombre") or est.get("usuario") or sid,
                             "usuario": est.get("usuario"),
                             "promedio": t["promedio"],
                         }
                     )
 
             for intento in intentos:
-                materia_lbl = _limpiar_etiqueta(intento.materia or intento.tema or "General") or "General"
-                tema_lbl = _limpiar_etiqueta(intento.tema or intento.materia or "General") or "General"
+                materia_lbl = _deduplicar_etiqueta(intento.materia or intento.tema or "General") or "General"
+                tema_lbl = _deduplicar_etiqueta(intento.tema or intento.materia or "General") or "General"
                 clave = (_normalizar_clave(materia_lbl), _normalizar_clave(tema_lbl))
                 if clave in temas_curso:
                     temas_curso[clave]["puntajes"].append(float(intento.puntaje))
@@ -1108,7 +1119,7 @@ class StudentAnalytics:
                 errores_curso[clave_err]["estudiantes"].append(
                     {
                         "student_id": sid,
-                        "nombre": est.get("nombre") or sid,
+                        "nombre": est.get("nombre") or est.get("usuario") or sid,
                         "usuario": est.get("usuario"),
                         "promedio": round(float(est.get("promedio", 0.0)), 1),
                     }
@@ -1178,7 +1189,7 @@ class StudentAnalytics:
         destacados = [
             {
                 "student_id": r["student_id"],
-                "nombre": r.get("nombre") or r["student_id"],
+                "nombre": r.get("nombre") or r.get("usuario") or r["student_id"],
                 "promedio": r["promedio"],
                 "tendencia": r.get("tendencia", "inicial"),
                 "nivel_actual": r.get("nivel_actual", "principiante"),

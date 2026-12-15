@@ -9,6 +9,7 @@ import {
   Upload,
   BookOpen,
   Settings,
+  Sparkles,
   LogOut,
 } from 'lucide-react'
 import { etiquetaRol } from '../formatters.js'
@@ -47,10 +48,20 @@ function Wordmark() {
   )
 }
 
-export default function Sidebar({ activeTab, onChange, sesion, onLogout, onCambiarPassword }) {
+export default function Sidebar({
+  activeTab,
+  onChange,
+  sesion,
+  onLogout,
+  onCambiarPassword,
+  onAbrirAsistente,
+  onToggleAsistente,
+  asistenteAbierto = false,
+}) {
   const tabs = tabsParaRol(sesion.role)
   const visible = sesion.nombre || sesion.username
   const rolTexto = etiquetaRol(sesion.role)
+  const manejarAsistente = onToggleAsistente || onAbrirAsistente
 
   return (
     <aside className="bg-surface border-b md:border-b-0 md:border-r border-line md:w-64 md:h-screen md:sticky md:top-0 md:flex md:flex-col flex-shrink-0">
@@ -68,6 +79,23 @@ export default function Sidebar({ activeTab, onChange, sesion, onLogout, onCambi
             </Badge>
           </div>
           <div className="flex items-center gap-0.5 shrink-0">
+            {manejarAsistente && (
+              <button
+                type="button"
+                onClick={manejarAsistente}
+                title="Asistente educativo"
+                aria-label="Asistente educativo"
+                aria-expanded={asistenteAbierto}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 mr-0.5 rounded-lg text-xs font-medium border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                  asistenteAbierto
+                    ? 'bg-moss-900 text-paper border-moss-900'
+                    : 'bg-moss-50/70 text-moss-800 border-moss-200 hover:bg-moss-50'
+                }`}
+              >
+                <Sparkles size={14} className={asistenteAbierto ? 'text-ochre' : 'text-ochre-600'} />
+                <span>Asistente</span>
+              </button>
+            )}
             <button
               onClick={onCambiarPassword}
               title="Cambiar contraseña"
@@ -95,6 +123,29 @@ export default function Sidebar({ activeTab, onChange, sesion, onLogout, onCambi
       </nav>
 
       <div className="hidden md:block flex-1" />
+
+      {manejarAsistente && (
+        <div className="hidden md:block px-3 pb-3">
+          <button
+            type="button"
+            onClick={manejarAsistente}
+            aria-expanded={asistenteAbierto}
+            className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+              asistenteAbierto
+                ? 'bg-moss-900 text-paper border-moss-900'
+                : 'bg-paper/80 text-ink border-line hover:bg-moss-50 hover:border-moss-200 hover:text-moss-800'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2.5 min-w-0">
+              <Sparkles size={16} className={asistenteAbierto ? 'text-ochre shrink-0' : 'text-ochre-600 shrink-0'} />
+              <span className="truncate">Asistente</span>
+            </span>
+            <span className={`text-[11px] font-medium ${asistenteAbierto ? 'text-paper/75' : 'text-ink-faint'}`}>
+              {asistenteAbierto ? 'Abierto' : 'Abrir'}
+            </span>
+          </button>
+        </div>
+      )}
 
       <div className="hidden md:block border-t border-line px-5 py-4">
         <div className="flex items-center gap-3">

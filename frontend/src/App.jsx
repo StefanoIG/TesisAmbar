@@ -17,6 +17,7 @@ import CursosTab from './components/CursosTab.jsx'
 import MisCursosTab from './components/MisCursosTab.jsx'
 import { PanelCambiarPassword, PasswordForzada } from './components/CambiarPassword.jsx'
 import AdminTab from './components/AdminTab.jsx'
+import AsistenteDrawer from './components/AsistenteDrawer.jsx'
 import JuegoJugador from './components/JuegoJugador.jsx'
 import { Button, Notice, PageHeader } from './components/ui'
 
@@ -132,6 +133,9 @@ function AppAutenticada({ sesion, onLogout, onSesionExpirada }) {
   const [credencialesPendientes, setCredencialesPendientes] = useState(false)
   const [destinoPendiente, setDestinoPendiente] = useState(null) // { tab, motivo }
   const [verPassword, setVerPassword] = useState(false)
+  const [asistenteAbierto, setAsistenteAbierto] = useState(false)
+  const [asistenteExpandido, setAsistenteExpandido] = useState(false)
+  const [llmConfigVersion, setLlmConfigVersion] = useState(0)
 
   // Si la pestaña activa no existe para este rol, volver a la inicial.
   useEffect(() => {
@@ -201,6 +205,7 @@ function AppAutenticada({ sesion, onLogout, onSesionExpirada }) {
   }
 
   const esDocente = sesion.role === 'docente' || sesion.role === 'admin'
+  const seccionTitulo = activeTab === 'cursos' && sesion.role === 'estudiante' ? 'Mis cursos' : TAB_TITLES[activeTab] || ''
 
   const textoGuardia =
     destinoPendiente?.motivo === 'juego'
@@ -223,17 +228,30 @@ function AppAutenticada({ sesion, onLogout, onSesionExpirada }) {
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-paper">
-      <Sidebar activeTab={activeTab} onChange={navegar} sesion={sesion} onLogout={onLogout} onCambiarPassword={() => setVerPassword(true)} />
+      <Sidebar
+        activeTab={activeTab}
+        onChange={navegar}
+        sesion={sesion}
+        onLogout={onLogout}
+        onCambiarPassword={() => setVerPassword(true)}
+        asistenteAbierto={asistenteAbierto}
+        onAbrirAsistente={() => setAsistenteAbierto(true)}
+        onToggleAsistente={() => setAsistenteAbierto((prev) => !prev)}
+      />
       {verPassword && (
         <PanelCambiarPassword sesion={sesion} onSesionExpirada={onSesionExpirada} onCerrar={() => setVerPassword(false)} />
       )}
 
-      <div className="flex-1 flex flex-col min-w-0">
+      <div
+        className={`flex-1 flex flex-col min-w-0 transition-[padding] duration-200 ${
+          asistenteAbierto ? (asistenteExpandido ? 'lg:pr-[420px] xl:pr-[560px]' : 'lg:pr-[420px]') : ''
+        }`}
+      >
         <main className="flex-1 px-5 py-8 md:px-10 md:py-12">
           <div className="max-w-5xl mx-auto flex flex-col gap-8">
             <PageHeader
               eyebrow={etiquetaRol(sesion.role)}
-              title={activeTab === 'cursos' && sesion.role === 'estudiante' ? 'Mis cursos' : TAB_TITLES[activeTab] || ''}
+              title={seccionTitulo}
             />
 
             {destinoPendiente && (
@@ -287,11 +305,28 @@ function AppAutenticada({ sesion, onLogout, onSesionExpirada }) {
             )}
             {esDocente && activeTab === 'carga' && <CargaMasivaTab sesion={sesion} onSesionExpirada={onSesionExpirada} />}
             {activeTab === 'admin' && sesion.role === 'admin' && (
-              <AdminTab sesion={sesion} onSesionExpirada={onSesionExpirada} />
+              <AdminTab
+                sesion={sesion}
+                onSesionExpirada={onSesionExpirada}
+                onAbrirAsistente={() => setAsistenteAbierto(true)}
+                onLlmConfigGuardada={() => setLlmConfigVersion((v) => v + 1)}
+              />
             )}
           </div>
         </main>
       </div>
+
+      <AsistenteDrawer
+        sesion={sesion}
+        seccionActual={activeTab}
+        seccionTitulo={seccionTitulo}
+        abierto={asistenteAbierto}
+        onToggle={() => setAsistenteAbierto((prev) => !prev)}
+        onCerrar={() => setAsistenteAbierto(false)}
+        onSesionExpirada={onSesionExpirada}
+        configVersion={llmConfigVersion}
+        onExpandidoChange={setAsistenteExpandido}
+      />
     </div>
   )
 }

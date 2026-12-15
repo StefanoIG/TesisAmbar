@@ -7,7 +7,7 @@ from typing import Optional
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from models import AccountUser, Curso, Matricula
+from models import AccountUser, Curso, Matricula, PeriodoAcademico
 
 # Sin 0/O/1/I para que el código se pueda dictar y leer sin confusiones.
 ALFABETO_CODIGO = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -75,27 +75,36 @@ def ids_matriculados(db: Session, curso_id: int) -> list[str]:
 
 
 def serializar(db: Session, cursos: list[Curso]) -> list[dict]:
-    """Cursos con el username del docente y la cantidad de estudiantes (2 consultas en total)."""
+    """Cursos con el username del docente, período académico y cantidad de estudiantes."""
     if not cursos:
         return []
+    docente_ids = {c.docente_id for c in cursos if c.docente_id}
     docentes = {
         u.id: u.username
-        for u in db.query(AccountUser).filter(AccountUser.id.in_({c.docente_id for c in cursos if c.docente_id})).all()
-    }
+        for u in db.query(AccountUser).filter(AccountUser.id.in_(docente_ids)).all()
+    } if docente_ids else {}
+    periodo_ids = {c.periodo_id for c in cursos if c.periodo_id}
+    periodos_map = {
+        p.id: p
+        for p in db.query(PeriodoAcademico).filter(PeriodoAcademico.id.in_(periodo_ids)).all()
+    } if periodo_ids else {}
     conteos = dict(
         db.query(Matricula.curso_id, func.count(Matricula.id))
         .filter(Matricula.curso_id.in_([c.id for c in cursos])).group_by(Matricula.curso_id).all()
     )
-    return [
-        {
+    resultado = []
+    for c in cursos:
+        periodo_obj = periodos_map.get(c.periodo_id) if c.periodo_id is not None else None
+        resultado.append({
             "id": c.id, "nombre": c.nombre, "paralelo": c.paralelo, "periodo": c.periodo,
+            "periodo_id": c.periodo_id,
+            "periodo_activo": bool(periodo_obj.activo) if periodo_obj is not None else None,
             "codigo_inscripcion": c.codigo_inscripcion, "activo": bool(c.activo),
             "docente_id": c.docente_id, "docente": docentes.get(c.docente_id),
             "estudiantes": conteos.get(c.id, 0),
             "creado_en": c.creado_en.isoformat() if c.creado_en else None,
-        }
-        for c in cursos
-    ]
+        })
+    return resultado
 
 
 def resumen(c: Curso) -> dict:

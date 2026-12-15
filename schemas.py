@@ -115,6 +115,9 @@ class LlmConfigResponse(BaseModel):
     anthropic_api_key: Optional[str] = None
     gemini_api_key: Optional[str] = None
     ai_api_key: Optional[str] = None
+    ai_system_prompt: Optional[str] = None
+    ai_system_prompt_default: str = ""
+    ai_system_prompt_efectivo: str = ""
 
 
 class LlmConfigUpdateRequest(BaseModel):
@@ -124,6 +127,7 @@ class LlmConfigUpdateRequest(BaseModel):
     ai_model: Optional[str] = None
     ai_base_url: Optional[str] = None
     api_key: Optional[str] = Field(None, min_length=1)
+    ai_system_prompt: Optional[str] = Field(None, max_length=4000)
 
 
 class ChatMessageRequest(BaseModel):
@@ -138,6 +142,23 @@ class ChatMessageResponse(BaseModel):
     fuente: str
     historial_usado: int
     contexto: Optional[str] = None
+
+
+class AsistenteMensajeRequest(BaseModel):
+    """Request para conversar con el asistente multi-rol del espacio de trabajo."""
+    mensaje: str = Field(..., min_length=1, max_length=2000)
+    curso_id: Optional[int] = None
+    seccion_actual: Optional[str] = Field(None, max_length=60)
+
+
+class AsistenteMensajeResponse(BaseModel):
+    """Respuesta del asistente multi-rol (estudiante, docente o admin)."""
+    respuesta: str
+    fuente: str
+    rol: str
+    historial_usado: int
+    contexto: str
+    prompt_personalizado: bool
 
 
 # ============ OUTPUT SCHEMAS ============
@@ -216,11 +237,29 @@ class CuestionarioIn(BaseModel):
     preguntas: List[PreguntaCuestionarioIn] = []
 
 
+class CrearPeriodoRequest(BaseModel):
+    """Request de admin para crear un período académico."""
+    nombre: str
+    fecha_inicio: Optional[str] = None
+    fecha_fin: Optional[str] = None
+    es_vigente: bool = False
+
+
+class ActualizarPeriodoRequest(BaseModel):
+    """Actualización parcial de un período académico (admin)."""
+    nombre: Optional[str] = None
+    fecha_inicio: Optional[str] = None
+    fecha_fin: Optional[str] = None
+    es_vigente: Optional[bool] = None
+    activo: Optional[bool] = None
+
+
 class CursoIn(BaseModel):
     """Datos de un curso. Se validan a mano (ver cursos.py). `docente_id` solo lo usa el admin."""
     nombre: Optional[str] = None
     paralelo: Optional[str] = None
     periodo: Optional[str] = None
+    periodo_id: Optional[int] = None
     docente_id: Optional[int] = None
     activo: Optional[bool] = None
 

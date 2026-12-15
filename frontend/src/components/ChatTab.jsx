@@ -113,6 +113,12 @@ export default function ChatTab({ sesion, onSesionExpirada }) {
   function confirmarLimpiarChat() {
     setMensajes([saludoInicial(sesion)])
     setConfirmarLimpiar(false)
+    fetchConSesion(
+      `${API_BASE}/asistente/historial`,
+      { method: 'DELETE' },
+      sesion.token,
+      onSesionExpirada
+    ).catch(() => {})
   }
 
   return (

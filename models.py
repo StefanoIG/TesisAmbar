@@ -87,16 +87,14 @@ class DailyStreak(Base):
 
 
 class AgentMessage(Base):
-    """Memoria conversacional del agente por estudiante"""
+    """Memoria conversacional del agente por usuario (`student_id` o `staff_{id}`)."""
     __tablename__ = "agent_messages"
 
     id = Column(Integer, primary_key=True, index=True)
-    student_id = Column(String, ForeignKey("student_profiles.student_id"), index=True)
+    student_id = Column(String, index=True)
     rol = Column(String, default="user")  # user | assistant
     mensaje = Column(Text)
     fecha = Column(DateTime, default=datetime.utcnow, index=True)
-
-    estudiante = relationship("StudentProfile")
 
     def __repr__(self):
         return f"<AgentMessage {self.student_id} - {self.rol}>"
@@ -269,6 +267,22 @@ class RespuestaJuego(Base):
     tiempo_respuesta_ms = Column(Integer, nullable=True)
 
 
+class PeriodoAcademico(Base):
+    """Período académico institucional (semestre/trimestre/año lectivo) administrado por el admin."""
+    __tablename__ = "periodos_academicos"
+
+    id = Column(Integer, primary_key=True, index=True)
+    nombre = Column(String(40), unique=True, index=True, nullable=False)
+    fecha_inicio = Column(String(10), nullable=True)  # ISO YYYY-MM-DD
+    fecha_fin = Column(String(10), nullable=True)  # ISO YYYY-MM-DD
+    es_vigente = Column(Boolean, default=False, nullable=False)
+    activo = Column(Boolean, default=True, nullable=False)  # False = cerrado
+    creado_en = Column(DateTime, default=datetime.utcnow)
+
+    def __repr__(self):
+        return f"<PeriodoAcademico {self.id} - {self.nombre}>"
+
+
 class Curso(Base):
     """Curso/paralelo de un docente. Los estudiantes se matriculan con `codigo_inscripcion`."""
     __tablename__ = "cursos"
@@ -277,6 +291,7 @@ class Curso(Base):
     nombre = Column(String, nullable=False)
     paralelo = Column(String, nullable=True)
     periodo = Column(String, nullable=True)
+    periodo_id = Column(Integer, ForeignKey("periodos_academicos.id"), nullable=True, index=True)
     codigo_inscripcion = Column(String(6), unique=True, index=True, nullable=False)
     docente_id = Column(Integer, ForeignKey("account_users.id"), nullable=True, index=True)
     activo = Column(Boolean, default=True)  # False = archivado (borrado lógico)
@@ -345,3 +360,46 @@ def migrate_attempt_history(metadata, connection, **kwargs):
     for index in AttemptHistory.__table__.indexes:
         if index.name == "ix_attempt_history_external_event_id":
             index.create(bind=connection, checkfirst=True)
+
+
+@event.listens_for(Base.metadata, "before_create")
+def migrate_cursos_periodo(metadata, connection, **kwargs):
+    """Agrega `periodo_id` a una tabla `cursos` ya existente (idempotente)."""
+    _agregar_columnas_faltantes(connection, "cursos", {"periodo_id": "INTEGER"})
+    if "cursos" in inspect(connection).get_table_names():
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_cursos_periodo_id ON cursos (periodo_id)"))
+
+
+@event.listens_for(Base.metadata, "before_create")
+def migrate_agent_messages(metadata, connection, **kwargs):
+    """Elimina la FK heredada de `agent_messages.student_id` -> `student_profiles` para
+    permitir historial conversacional de docentes y administradores (`staff_{id}`)."""
+    inspector = inspect(connection)
+    if "agent_messages" not in inspector.get_table_names():
+        return
+    fks = inspector.get_foreign_keys("agent_messages")
+    if not fks:
+        return
+    if connection.dialect.name == "sqlite":
+        connection.execute(text(
+            "CREATE TABLE agent_messages_tmp ("
+            "id INTEGER NOT NULL PRIMARY KEY, "
+            "student_id VARCHAR, "
+            "rol VARCHAR, "
+            "mensaje TEXT, "
+            "fecha DATETIME)"
+        ))
+        connection.execute(text(
+            "INSERT INTO agent_messages_tmp (id, student_id, rol, mensaje, fecha) "
+            "SELECT id, student_id, rol, mensaje, fecha FROM agent_messages"
+        ))
+        connection.execute(text("DROP TABLE agent_messages"))
+        connection.execute(text("ALTER TABLE agent_messages_tmp RENAME TO agent_messages"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_agent_messages_id ON agent_messages (id)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_agent_messages_student_id ON agent_messages (student_id)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_agent_messages_fecha ON agent_messages (fecha)"))
+    else:
+        for fk in fks:
+            nombre = fk.get("name")
+            if nombre:
+                connection.execute(text(f'ALTER TABLE agent_messages DROP CONSTRAINT IF EXISTS "{nombre}"'))

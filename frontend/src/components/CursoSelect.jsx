@@ -5,7 +5,7 @@ import { Field, Select } from './ui'
 const CLAVE = 'cursoSeleccionado'
 
 export function etiquetaCurso(c) {
-  return [c.nombre, c.paralelo && `Paralelo ${c.paralelo}`].filter(Boolean).join(' · ')
+  return [c.nombre, c.paralelo && `Paralelo ${c.paralelo}`, c.periodo].filter(Boolean).join(' · ')
 }
 
 function leerGuardado() {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { KeyRound, Plus, RefreshCw, RotateCcw, X } from 'lucide-react'
+import { Calendar, Check, CheckCircle2, KeyRound, Plus, RefreshCw, RotateCcw, Star, X } from 'lucide-react'
 import { enviarJson, formatearFecha, pedirJson } from '../api.js'
 import { etiquetaRol } from '../formatters.js'
 import Spinner from './Spinner.jsx'
@@ -28,6 +28,27 @@ import {
 } from './ui'
 
 const CODIGO = 'font-display tracking-widest tnum'
+const SUGERENCIAS_CURSO = ['Base de Datos', 'Programación', 'Estructuras de Datos', 'Redes', 'Matemática', 'Algoritmos']
+const PARALELOS_PRESET = ['A', 'B', 'C', 'D', 'E', 'Único']
+
+function formatearRangoPeriodo(inicio, fin) {
+  const fmt = (iso) => {
+    if (!iso) return ''
+    const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})$/)
+    if (!m) return iso
+    return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleDateString('es-EC', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    })
+  }
+  const a = fmt(inicio)
+  const b = fmt(fin)
+  if (a && b) return `${a} – ${b}`
+  if (a) return `Desde ${a}`
+  if (b) return `Hasta ${b}`
+  return ''
+}
 
 export default function CursosTab({ sesion, onSesionExpirada, onCredencialesPendientes }) {
   // vista: { tipo: 'lista' } | { tipo: 'form', curso? } | { tipo: 'detalle', id }
@@ -84,24 +105,41 @@ export default function CursosTab({ sesion, onSesionExpirada, onCredencialesPend
 function ListaCursos({ sesion, onSesionExpirada, onNuevo, onEditar, onAbrir }) {
   const esAdmin = sesion.role === 'admin'
   const [cursos, setCursos] = useState(null)
+  const [periodos, setPeriodos] = useState([])
+  const [periodoFiltro, setPeriodoFiltro] = useState('')
   const [cargando, setCargando] = useState(false)
   const [error, setError] = useState('')
   const [archivados, setArchivados] = useState(false)
   const [confirmando, setConfirmando] = useState(null)
   const [ocupadoId, setOcupadoId] = useState(null)
 
+  useEffect(() => {
+    let cancelado = false
+    pedirJson('/periodos?incluir_cerrados=true', sesion, onSesionExpirada, 'No se pudieron cargar los períodos.')
+      .then((data) => {
+        if (!cancelado) setPeriodos(data?.periodos || [])
+      })
+      .catch(() => {
+        if (!cancelado) setPeriodos([])
+      })
+    return () => {
+      cancelado = true
+    }
+  }, [sesion, onSesionExpirada])
+
   const cargar = useCallback(async () => {
     setCargando(true)
     try {
-      const qs = archivados ? '?incluir_archivados=true' : '?incluir_archivados=false'
-      setCursos(await pedirJson(`/docente/cursos${qs}`, sesion, onSesionExpirada, 'No se pudieron cargar los cursos.'))
+      const params = new URLSearchParams({ incluir_archivados: archivados ? 'true' : 'false' })
+      if (periodoFiltro) params.set('periodo_id', periodoFiltro)
+      setCursos(await pedirJson(`/docente/cursos?${params.toString()}`, sesion, onSesionExpirada, 'No se pudieron cargar los cursos.'))
       setError('')
     } catch (err) {
       setError(err.message)
     } finally {
       setCargando(false)
     }
-  }, [archivados, sesion, onSesionExpirada])
+  }, [archivados, periodoFiltro, sesion, onSesionExpirada])
 
   useEffect(() => {
     cargar()
@@ -134,7 +172,7 @@ function ListaCursos({ sesion, onSesionExpirada, onNuevo, onEditar, onAbrir }) {
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="inline-flex items-center gap-2.5 rounded-lg border border-line bg-surface px-3 py-1.5">
@@ -149,13 +187,74 @@ function ListaCursos({ sesion, onSesionExpirada, onNuevo, onEditar, onAbrir }) {
         </Button>
       </div>
 
+      {periodos.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filtrar cursos por período académico">
+          <button
+            type="button"
+            aria-pressed={periodoFiltro === ''}
+            onClick={() => setPeriodoFiltro('')}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+              periodoFiltro === ''
+                ? 'bg-moss-500 text-white border-moss-500'
+                : 'bg-surface text-ink-muted border-line-strong hover:border-moss-400 hover:text-moss-700'
+            }`}
+          >
+            Todos los períodos
+          </button>
+          {periodos.map((p) => {
+            const activo = periodoFiltro === String(p.id)
+            return (
+              <button
+                key={p.id}
+                type="button"
+                aria-pressed={activo}
+                onClick={() => setPeriodoFiltro(String(p.id))}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                  activo
+                    ? 'bg-moss-500 text-white border-moss-500'
+                    : p.activo
+                      ? 'bg-surface text-ink border-line-strong hover:border-moss-400 hover:text-moss-700'
+                      : 'bg-paper text-ink-faint border-line hover:border-line-strong hover:text-ink-muted'
+                }`}
+              >
+                {p.es_vigente && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${activo ? 'bg-ochre-50' : 'bg-moss-500'}`}
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{p.nombre}</span>
+                {p.es_vigente && (
+                  <span className={`text-[10px] uppercase tracking-wide ${activo ? 'text-moss-100' : 'text-moss-600'}`}>
+                    Vigente
+                  </span>
+                )}
+                {!p.activo && (
+                  <span className={`text-[10px] ${activo ? 'text-moss-100' : 'text-ink-faint'}`}>(Cerrado)</span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+      )}
+
       {error && <Notice tone="danger">{error}</Notice>}
       {!cursos && !error && <Spinner label="Cargando cursos..." />}
       {cursos && cursos.length === 0 && (
-        <EmptyState title={archivados ? 'Todavía no tienes cursos' : 'No tienes cursos activos'}>
-          {archivados
-            ? 'Crea un curso para obtener un código de inscripción que tus estudiantes puedan usar, o carga a todo el grupo con un Excel.'
-            : 'Crea un curso nuevo o marca "Mostrar archivados" arriba si quieres ver y restaurar cursos archivados.'}
+        <EmptyState
+          title={
+            periodoFiltro
+              ? 'No hay cursos en este período'
+              : archivados
+                ? 'Todavía no tienes cursos'
+                : 'No tienes cursos activos'
+          }
+        >
+          {periodoFiltro
+            ? 'Prueba seleccionando otro período arriba o crea un curso nuevo para este ciclo.'
+            : archivados
+              ? 'Crea un curso para obtener un código de inscripción que tus estudiantes puedan usar, o carga a todo el grupo con un Excel.'
+              : 'Crea un curso nuevo o marca "Mostrar archivados" arriba si quieres ver y restaurar cursos archivados.'}
         </EmptyState>
       )}
       {cursos && cursos.length > 0 && (
@@ -177,7 +276,16 @@ function ListaCursos({ sesion, onSesionExpirada, onNuevo, onEditar, onAbrir }) {
                 <Tr key={c.id}>
                   <Td className="font-medium">{c.nombre}</Td>
                   <Td>{c.paralelo || '--'}</Td>
-                  <Td>{c.periodo || '--'}</Td>
+                  <Td>
+                    {c.periodo ? (
+                      <Badge tone={c.periodo_activo === false ? 'neutral' : 'moss'}>
+                        {c.periodo}
+                        {c.periodo_activo === false && <span className="text-ink-faint font-normal">· Cerrado</span>}
+                      </Badge>
+                    ) : (
+                      <span className="text-xs text-ink-faint">Sin período</span>
+                    )}
+                  </Td>
                   {esAdmin && <Td>{c.docente || '--'}</Td>}
                   <Td align="right" numeric>
                     {c.estudiantes}
@@ -235,13 +343,47 @@ function ListaCursos({ sesion, onSesionExpirada, onNuevo, onEditar, onAbrir }) {
 
 function FormCurso({ curso, sesion, onSesionExpirada, onListo, onCancelar }) {
   const esAdmin = sesion.role === 'admin'
+  const paraleloInicial = curso?.paralelo || ''
+  const esParaleloPersonalizadoInicial = Boolean(paraleloInicial && !PARALELOS_PRESET.includes(paraleloInicial))
+
   const [nombre, setNombre] = useState(curso?.nombre || '')
-  const [paralelo, setParalelo] = useState(curso?.paralelo || '')
-  const [periodo, setPeriodo] = useState(curso?.periodo || '')
+  const [paralelo, setParalelo] = useState(paraleloInicial)
+  const [otroParaleloActivo, setOtroParaleloActivo] = useState(esParaleloPersonalizadoInicial)
+
+  // Período: modo 'id' (periodo_id), 'legacy' (texto heredado sin id), o 'ninguno'
+  const [modoPeriodo, setModoPeriodo] = useState(() => {
+    if (curso?.periodo_id) return 'id'
+    if (curso?.periodo) return 'legacy'
+    return 'ninguno'
+  })
+  const [periodoId, setPeriodoId] = useState(curso?.periodo_id ? String(curso.periodo_id) : '')
+  const [periodosActivos, setPeriodosActivos] = useState(null)
+  const periodoTocadoRef = useRef(false)
+
   const [docenteId, setDocenteId] = useState(curso?.docente_id ? String(curso.docente_id) : '')
   const [docentes, setDocentes] = useState([])
   const [error, setError] = useState('')
   const [enviando, setEnviando] = useState(false)
+
+  useEffect(() => {
+    let cancelado = false
+    pedirJson('/periodos', sesion, onSesionExpirada, 'No se pudieron cargar los períodos académicos.')
+      .then((data) => {
+        if (cancelado) return
+        const lista = data?.periodos || []
+        setPeriodosActivos(lista)
+        if (!curso && !periodoTocadoRef.current && data?.vigente_id) {
+          setModoPeriodo('id')
+          setPeriodoId(String(data.vigente_id))
+        }
+      })
+      .catch(() => {
+        if (!cancelado) setPeriodosActivos([])
+      })
+    return () => {
+      cancelado = true
+    }
+  }, [curso, sesion, onSesionExpirada])
 
   useEffect(() => {
     if (!esAdmin) return
@@ -250,11 +392,54 @@ function FormCurso({ curso, sesion, onSesionExpirada, onListo, onCancelar }) {
       .catch((err) => setError(err.message))
   }, [esAdmin, sesion, onSesionExpirada])
 
+  function seleccionarParaleloPreset(valor) {
+    setOtroParaleloActivo(false)
+    setParalelo((actual) => (actual === valor ? '' : valor))
+  }
+
+  function activarOtroParalelo() {
+    setOtroParaleloActivo(true)
+    if (PARALELOS_PRESET.includes(paralelo)) {
+      setParalelo('')
+    }
+  }
+
+  function seleccionarPeriodoId(id) {
+    periodoTocadoRef.current = true
+    setModoPeriodo('id')
+    setPeriodoId(String(id))
+  }
+
+  function seleccionarSinPeriodo() {
+    periodoTocadoRef.current = true
+    setModoPeriodo('ninguno')
+    setPeriodoId('')
+  }
+
+  function seleccionarPeriodoLegacy() {
+    periodoTocadoRef.current = true
+    setModoPeriodo('legacy')
+    setPeriodoId('')
+  }
+
   async function enviar(event) {
     event.preventDefault()
     if (!nombre.trim()) return setError('Ingresa el nombre del curso.')
-    const body = { nombre: nombre.trim(), paralelo: paralelo.trim() || null, periodo: periodo.trim() || null }
+
+    const body = {
+      nombre: nombre.trim(),
+      paralelo: paralelo.trim() || null,
+    }
+    if (modoPeriodo === 'id' && periodoId) {
+      body.periodo_id = Number(periodoId)
+    } else if (modoPeriodo === 'legacy' && curso?.periodo) {
+      body.periodo = curso.periodo
+    } else {
+      body.periodo_id = null
+      body.periodo = null
+    }
     if (esAdmin && docenteId) body.docente_id = Number(docenteId)
+
     setEnviando(true)
     setError('')
     try {
@@ -267,67 +452,351 @@ function FormCurso({ curso, sesion, onSesionExpirada, onListo, onCancelar }) {
     }
   }
 
+  const periodoCerradoActual =
+    curso?.periodo_id && periodosActivos !== null && !periodosActivos.some((p) => p.id === curso.periodo_id)
+      ? { id: curso.periodo_id, nombre: curso.periodo || 'Período asignado' }
+      : null
+
+  const periodoLegacyActual = !curso?.periodo_id && curso?.periodo ? curso.periodo : null
+
+  const periodoSeleccionadoNombre = (() => {
+    if (modoPeriodo === 'id' && periodoId) {
+      const activo = (periodosActivos || []).find((p) => String(p.id) === periodoId)
+      if (activo) return activo.nombre
+      if (periodoCerradoActual && String(periodoCerradoActual.id) === periodoId) return periodoCerradoActual.nombre
+    }
+    if (modoPeriodo === 'legacy' && periodoLegacyActual) return periodoLegacyActual
+    return ''
+  })()
+
+  const docentePreview = (() => {
+    if (esAdmin && docenteId) {
+      const encontrado = docentes.find((d) => String(d.id) === docenteId)
+      if (encontrado) return `@${encontrado.username}`
+    }
+    if (curso?.docente) return `@${curso.docente}`
+    return `@${sesion.username}`
+  })()
+
   return (
-    <div className="flex flex-col gap-6 max-w-2xl">
+    <div className="flex flex-col gap-6">
       <SubViewHeader
         backLabel="Volver a cursos"
         onBack={onCancelar}
         title={curso ? 'Editar curso' : 'Nuevo curso'}
         subtitle={
           curso
-            ? `Actualiza la información general de ${curso.nombre}.`
-            : 'Al crearlo se generará automáticamente un código de inscripción para compartir con tus estudiantes.'
+            ? `Actualiza la identidad y organización académica de ${curso.nombre}.`
+            : 'Diseña tu curso y visualiza en tiempo real cómo lo verán tus estudiantes al inscribirse.'
         }
       />
 
-      <Card>
-        <form onSubmit={enviar} noValidate className="flex flex-col gap-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="Nombre del curso" className="sm:col-span-2">
-              <Input
-                type="text"
-                value={nombre}
-                onChange={(e) => setNombre(e.target.value)}
-                placeholder="Ej. Matemática 1"
-                autoFocus
-              />
-            </Field>
-            <Field label="Paralelo (opcional)">
-              <Input type="text" value={paralelo} onChange={(e) => setParalelo(e.target.value)} placeholder="Ej. A" />
-            </Field>
-            <Field label="Período académico (opcional)">
-              <Input type="text" value={periodo} onChange={(e) => setPeriodo(e.target.value)} placeholder="Ej. 2026-1" />
-            </Field>
-            {esAdmin && (
-              <Field
-                label="Docente responsable"
-                help={curso ? undefined : 'Si no eliges uno, el curso queda asignado a tu cuenta.'}
-                className="sm:col-span-2"
-              >
-                <Select value={docenteId} onChange={(e) => setDocenteId(e.target.value)}>
-                  <option value="">{curso ? 'Mantener el docente actual' : 'Yo mismo'}</option>
-                  {docentes.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.nombre ? `${d.nombre} (@${d.username})` : `@${d.username}`} · {etiquetaRol(d.role)}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            )}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <Card className="lg:col-span-7">
+          <form onSubmit={enviar} noValidate className="flex flex-col gap-6">
+            {/* 01 Identidad del curso */}
+            <div className="flex flex-col gap-4">
+              <div className="flex items-center gap-2">
+                <span className="font-display text-xs font-semibold text-moss-700 bg-moss-50 border border-moss-200 rounded-md px-2 py-0.5 tnum">
+                  01
+                </span>
+                <span className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Identidad del curso</span>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <Field label="Nombre del curso">
+                  <Input
+                    type="text"
+                    maxLength={80}
+                    value={nombre}
+                    onChange={(e) => setNombre(e.target.value)}
+                    placeholder="Ej. Base de Datos"
+                    autoFocus
+                    disabled={enviando}
+                  />
+                </Field>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-ink-faint mr-1">Sugerencias:</span>
+                  {SUGERENCIAS_CURSO.map((materia) => {
+                    const activo = nombre.trim().toLowerCase() === materia.toLowerCase()
+                    return (
+                      <button
+                        key={materia}
+                        type="button"
+                        onClick={() => setNombre(materia)}
+                        disabled={enviando}
+                        className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                          activo
+                            ? 'bg-moss-500 text-white border-moss-500'
+                            : 'bg-paper text-ink-muted border-line-strong hover:border-moss-400 hover:text-moss-700'
+                        }`}
+                      >
+                        {materia}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <span className="text-sm font-medium text-ink">Paralelo (opcional)</span>
+                <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Selector de paralelo">
+                  {PARALELOS_PRESET.map((p) => {
+                    const activo = !otroParaleloActivo && paralelo === p
+                    return (
+                      <button
+                        key={p}
+                        type="button"
+                        aria-pressed={activo}
+                        onClick={() => seleccionarParaleloPreset(p)}
+                        disabled={enviando}
+                        className={`min-w-[2.5rem] rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                          activo
+                            ? 'bg-moss-500 text-white border-moss-500'
+                            : 'bg-surface text-ink border-line-strong hover:border-moss-400 hover:text-moss-700'
+                        }`}
+                      >
+                        {p}
+                      </button>
+                    )
+                  })}
+                  <button
+                    type="button"
+                    aria-pressed={otroParaleloActivo}
+                    onClick={activarOtroParalelo}
+                    disabled={enviando}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                      otroParaleloActivo
+                        ? 'bg-moss-500 text-white border-moss-500'
+                        : 'bg-paper text-ink-muted border-line-strong hover:border-moss-400 hover:text-moss-700'
+                    }`}
+                  >
+                    Otro
+                  </button>
+                </div>
+                {otroParaleloActivo && (
+                  <Input
+                    type="text"
+                    maxLength={20}
+                    value={paralelo}
+                    onChange={(e) => setParalelo(e.target.value)}
+                    placeholder="Ej. Matutino, Nocturno, Grupo 2"
+                    aria-label="Paralelo personalizado"
+                    disabled={enviando}
+                    className="mt-1"
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* 02 Organización académica */}
+            <div className="flex flex-col gap-4 border-t border-line pt-5">
+              <div className="flex items-center gap-2">
+                <span className="font-display text-xs font-semibold text-moss-700 bg-moss-50 border border-moss-200 rounded-md px-2 py-0.5 tnum">
+                  02
+                </span>
+                <span className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
+                  Organización académica
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-ink">Período académico</span>
+                  <span className="text-xs text-ink-faint">Opcional</span>
+                </div>
+
+                {periodosActivos === null ? (
+                  <Spinner label="Cargando períodos activos..." />
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {periodoCerradoActual && (
+                      <button
+                        type="button"
+                        aria-pressed={modoPeriodo === 'id' && periodoId === String(periodoCerradoActual.id)}
+                        onClick={() => seleccionarPeriodoId(periodoCerradoActual.id)}
+                        disabled={enviando}
+                        className={`text-left rounded-lg border px-3.5 py-2.5 transition-colors flex flex-col gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                          modoPeriodo === 'id' && periodoId === String(periodoCerradoActual.id)
+                            ? 'border-ochre bg-ochre-50/70 ring-1 ring-ochre/40'
+                            : 'border-line-strong bg-paper/60 hover:border-ink-faint'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-ink">{periodoCerradoActual.nombre}</span>
+                          <Badge tone="neutral">Cerrado · actual</Badge>
+                        </div>
+                        <span className="text-xs text-ink-muted">Conservar período asignado</span>
+                      </button>
+                    )}
+
+                    {periodoLegacyActual && (
+                      <button
+                        type="button"
+                        aria-pressed={modoPeriodo === 'legacy'}
+                        onClick={seleccionarPeriodoLegacy}
+                        disabled={enviando}
+                        className={`text-left rounded-lg border px-3.5 py-2.5 transition-colors flex flex-col gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                          modoPeriodo === 'legacy'
+                            ? 'border-ochre bg-ochre-50/70 ring-1 ring-ochre/40'
+                            : 'border-line-strong bg-paper/60 hover:border-ink-faint'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-ink">{periodoLegacyActual}</span>
+                          <Badge tone="neutral">Texto actual</Badge>
+                        </div>
+                        <span className="text-xs text-ink-muted">O elige un período activo para vincularlo</span>
+                      </button>
+                    )}
+
+                    {periodosActivos.map((p) => {
+                      const seleccionado = modoPeriodo === 'id' && periodoId === String(p.id)
+                      const rango = formatearRangoPeriodo(p.fecha_inicio, p.fecha_fin)
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          aria-pressed={seleccionado}
+                          onClick={() => seleccionarPeriodoId(p.id)}
+                          disabled={enviando}
+                          className={`text-left rounded-lg border px-3.5 py-2.5 transition-colors flex flex-col gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                            seleccionado
+                              ? 'border-moss-500 bg-moss-50/75 ring-1 ring-moss-300/60'
+                              : 'border-line-strong bg-surface hover:border-moss-400'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-semibold text-ink flex items-center gap-1.5">
+                              {p.nombre}
+                              {p.es_vigente && (
+                                <Badge tone="moss">
+                                  <Star size={10} />
+                                  Vigente
+                                </Badge>
+                              )}
+                            </span>
+                            {seleccionado && <CheckCircle2 size={15} className="text-moss-600 shrink-0" />}
+                          </div>
+                          <span className="text-xs text-ink-muted tnum">
+                            {rango || 'Período activo'}
+                          </span>
+                        </button>
+                      )
+                    })}
+
+                    <button
+                      type="button"
+                      aria-pressed={modoPeriodo === 'ninguno'}
+                      onClick={seleccionarSinPeriodo}
+                      disabled={enviando}
+                      className={`text-left rounded-lg border px-3.5 py-2.5 transition-colors flex items-center justify-between gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                        modoPeriodo === 'ninguno'
+                          ? 'border-moss-500 bg-moss-50/60 ring-1 ring-moss-300/60'
+                          : 'border-line bg-paper/50 hover:border-line-strong'
+                      }`}
+                    >
+                      <div>
+                        <span className="text-sm font-medium text-ink block">Sin período</span>
+                        <span className="text-xs text-ink-muted">Dejar sin ciclo asignado</span>
+                      </div>
+                      {modoPeriodo === 'ninguno' && <CheckCircle2 size={15} className="text-moss-600 shrink-0" />}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {esAdmin && (
+                <Field
+                  label="Docente responsable"
+                  help={curso ? undefined : 'Si no eliges uno, el curso queda asignado a tu cuenta.'}
+                >
+                  <Select value={docenteId} onChange={(e) => setDocenteId(e.target.value)} disabled={enviando}>
+                    <option value="">{curso ? 'Mantener el docente actual' : 'Yo mismo'}</option>
+                    {docentes.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.nombre ? `${d.nombre} (@${d.username})` : `@${d.username}`} · {etiquetaRol(d.role)}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
+            </div>
+
+            {error && <Notice tone="danger">{error}</Notice>}
+
+            <FormFooter>
+              <Button variant="secondary" onClick={onCancelar} disabled={enviando}>
+                Cancelar
+              </Button>
+              <Button type="submit" disabled={enviando}>
+                {enviando ? 'Guardando...' : curso ? 'Guardar cambios' : 'Crear curso'}
+              </Button>
+            </FormFooter>
+          </form>
+        </Card>
+
+        {/* Live Student-View Course Preview Card */}
+        <aside className="lg:col-span-5 lg:sticky lg:top-6">
+          <div className="bg-surface border border-line rounded-lg overflow-hidden">
+            <div className="h-1 bg-ochre" />
+            <div className="bg-moss-900 text-paper px-6 py-5 flex flex-col gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-widest text-paper/70">
+                  Vista del estudiante
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {periodoSeleccionadoNombre && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-ochre/40 bg-ochre/20 px-2 py-0.5 text-xs font-medium text-ochre-50">
+                      <Calendar size={11} />
+                      {periodoSeleccionadoNombre}
+                    </span>
+                  )}
+                  {paralelo.trim() && (
+                    <span className="inline-flex items-center rounded-md border border-white/15 bg-white/10 px-2 py-0.5 text-xs font-medium text-paper">
+                      Paralelo {paralelo.trim()}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <h3 className="font-display text-2xl sm:text-3xl font-medium text-paper leading-tight break-words">
+                  {nombre.trim() || 'Nombre de tu curso'}
+                </h3>
+                <p className="text-xs text-paper/75 mt-2">Docente: {docentePreview}</p>
+              </div>
+
+              <div className="inline-flex items-center gap-2 self-start rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-xs text-paper">
+                <span className="text-paper/70">Código:</span>
+                <span className={`${CODIGO} text-sm font-medium text-ochre-50`}>
+                  {curso?.codigo_inscripcion || '••••••'}
+                </span>
+              </div>
+            </div>
+
+            <div className="px-6 py-5 flex flex-col gap-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
+                {curso ? 'Herramientas del curso' : 'Al crear el curso podrás'}
+              </p>
+              <ul className="flex flex-col gap-2.5 text-xs text-ink">
+                <li className="flex items-start gap-2">
+                  <Check size={14} className="text-moss-600 shrink-0 mt-0.5" />
+                  <span>Importar la nómina completa desde Excel con credenciales automáticas.</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check size={14} className="text-moss-600 shrink-0 mt-0.5" />
+                  <span>Lanzar partidas en vivo exclusivas para tus estudiantes matriculados.</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check size={14} className="text-moss-600 shrink-0 mt-0.5" />
+                  <span>Consultar diagnósticos pedagógicos y alertas por tema en tiempo real.</span>
+                </li>
+              </ul>
+            </div>
           </div>
-
-          {error && <Notice tone="danger">{error}</Notice>}
-
-          <FormFooter>
-            <Button variant="secondary" onClick={onCancelar} disabled={enviando}>
-              Cancelar
-            </Button>
-            <Button type="submit" disabled={enviando}>
-              {enviando ? 'Guardando...' : curso ? 'Guardar cambios' : 'Crear curso'}
-            </Button>
-          </FormFooter>
-        </form>
-      </Card>
+        </aside>
+      </div>
     </div>
   )
 }
