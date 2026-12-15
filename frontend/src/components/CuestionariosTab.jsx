@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, CheckCircle2, Copy, Eye, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, CheckCircle2, Clock, Copy, Eye, Pencil, Plus, Tag, Trash2, X } from 'lucide-react'
 import { API_BASE, fetchConSesion, formatearFecha, mensajeDeError } from '../api.js'
 import { MATERIAS_COMUNES, plural } from '../formatters.js'
 import { LETRAS_OPCION } from '../hooks.js'
@@ -504,6 +504,19 @@ function ListaCuestionarios({
   )
 }
 
+function preguntaCompleta(p) {
+  return (
+    Boolean(p.enunciado.trim()) &&
+    p.opciones.length >= MIN_OPCIONES &&
+    p.opciones.length <= MAX_OPCIONES &&
+    p.opciones.every((o) => o.trim()) &&
+    p.correcta_index >= 0 &&
+    p.correcta_index < p.opciones.length
+  )
+}
+
+const MATERIA_CHIPS = MATERIAS_COMUNES.filter((m) => m !== 'Otro')
+
 function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) {
   const [form, setForm] = useState(inicial.form)
   const [base, setBase] = useState(inicial.base)
@@ -519,6 +532,15 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
   useEffect(() => {
     onDirtyChange(sucio)
   }, [sucio, onDirtyChange])
+
+  const estadoPreguntas = useMemo(() => form.preguntas.map((p) => preguntaCompleta(p)), [form.preguntas])
+  const preguntasListas = useMemo(() => estadoPreguntas.filter(Boolean).length, [estadoPreguntas])
+  const progresoPct = form.preguntas.length > 0 ? Math.round((preguntasListas / form.preguntas.length) * 100) : 0
+  const temasUnicos = useMemo(
+    () => [...new Set(form.preguntas.map((p) => p.tema.trim()).filter(Boolean))],
+    [form.preguntas]
+  )
+  const duracionEstimadaMin = Math.max(1, Math.ceil((form.preguntas.length * 25) / 60))
 
   function campo(nombre) {
     return (event) => setForm((f) => ({ ...f, [nombre]: event.target.value }))
@@ -560,8 +582,34 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
     }))
   }
 
+  function irAPregunta(indice) {
+    document.getElementById(`pregunta-${indice}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
   function agregarPregunta() {
+    if (form.preguntas.length >= MAX_PREGUNTAS) return
+    const nuevoIndice = form.preguntas.length
     setForm((f) => (f.preguntas.length >= MAX_PREGUNTAS ? f : { ...f, preguntas: [...f.preguntas, preguntaVacia()] }))
+    setTimeout(() => irAPregunta(nuevoIndice), 40)
+  }
+
+  function duplicarPregunta(indice) {
+    if (form.preguntas.length >= MAX_PREGUNTAS) return
+    const destino = indice + 1
+    setForm((f) => {
+      if (f.preguntas.length >= MAX_PREGUNTAS) return f
+      const orig = f.preguntas[indice]
+      const copia = {
+        clave: nuevaClave(),
+        enunciado: orig.enunciado,
+        opciones: [...orig.opciones],
+        correcta_index: orig.correcta_index,
+        tema: orig.tema,
+      }
+      const preguntas = [...f.preguntas.slice(0, destino), copia, ...f.preguntas.slice(destino)]
+      return { ...f, preguntas }
+    })
+    setTimeout(() => irAPregunta(destino), 40)
   }
 
   function solicitarQuitarPregunta(indice) {
@@ -625,22 +673,26 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
   }
 
   function volver() {
-    if (sucio) setConfirmarSalida(true)
-    else onCerrar()
+    if (sucio) {
+      setConfirmarSalida(true)
+      arribaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    } else {
+      onCerrar()
+    }
   }
 
   return (
-    <form onSubmit={guardar} noValidate className="flex flex-col gap-6 max-w-3xl">
+    <form onSubmit={guardar} noValidate className="flex flex-col gap-6">
       <div ref={arribaRef} className="scroll-mt-6">
         <SubViewHeader
           backLabel="Volver a cuestionarios"
           onBack={volver}
-          title={form.id ? 'Editar cuestionario' : 'Nuevo cuestionario'}
+          title={form.id ? 'Editar cuestionario' : 'Estudio de cuestionarios'}
           badges={sucio ? <Badge tone="warning">Cambios sin guardar</Badge> : null}
           subtitle={
             form.id
-              ? 'Actualiza los datos generales, el enunciado o la opción correcta de cada pregunta.'
-              : 'Completa los datos generales y construye tus preguntas de opción múltiple.'
+              ? 'Actualiza los datos generales, el orden o la respuesta correcta de cada pregunta.'
+              : 'Diseña tus preguntas con vista del mapa completo, temas detectados y estado de preparación.'
           }
           actions={
             <Button type="submit" disabled={guardando}>
@@ -678,217 +730,390 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
         </Notice>
       )}
 
-      <Card title="Datos generales">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <Field label="Título" className="sm:col-span-2">
-            <Input
-              type="text"
-              maxLength={MAX_TITULO}
-              value={form.titulo}
-              onChange={campo('titulo')}
-              placeholder="Ej. Diagnóstico de consultas SQL"
-            />
-          </Field>
-          <Field label="Materia (opcional)" className="sm:col-span-1">
-            <Input
-              type="text"
-              list="materias-comunes"
-              value={form.materia}
-              onChange={campo('materia')}
-              placeholder="Ej. Base de Datos"
-            />
-          </Field>
-          <datalist id="materias-comunes">
-            {MATERIAS_COMUNES.map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
-          <Field label="Descripción (opcional)" className="sm:col-span-3">
-            <Textarea
-              value={form.descripcion}
-              onChange={campo('descripcion')}
-              placeholder="Breve resumen del objetivo o contenido de este cuestionario..."
-              className="min-h-16"
-            />
-          </Field>
-        </div>
-      </Card>
-
-      <section className="flex flex-col gap-4">
-        <div className="flex flex-col gap-1">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="text-base font-semibold text-ink tnum">
-              Preguntas ({form.preguntas.length})
-            </h3>
-            <span className="text-xs text-ink-faint tnum">Máximo {MAX_PREGUNTAS} preguntas</span>
-          </div>
-          <p className="text-xs text-ink-muted">
-            Haz clic en la letra (A, B, C o D) para marcar la respuesta correcta. Etiquetar el tema en cada pregunta
-            habilita los diagnósticos y recomendaciones por tema.
-          </p>
-        </div>
-
-        {form.preguntas.map((p, i) => (
-          <Card key={p.clave} bodyClassName="p-0 gap-0">
-            <div className="bg-paper/70 border-b border-line px-5 py-3 flex flex-wrap items-center justify-between gap-3 rounded-t-lg">
-              <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
-                <Badge tone="moss" className="tnum font-semibold shrink-0">
-                  Pregunta {i + 1}
-                </Badge>
-                <Input
-                  type="text"
-                  fullWidth={false}
-                  aria-label={`Tema de la pregunta ${i + 1}`}
-                  value={p.tema}
-                  onChange={(event) => cambiarPregunta(i, { tema: event.target.value })}
-                  placeholder="Tema (ej. JOINs, Ecuaciones)"
-                  className="w-52 sm:w-64 py-1.5 text-xs bg-surface"
-                />
-              </div>
-
-              <span className="flex flex-wrap items-center gap-1 shrink-0">
-                <Button variant="ghost" size="sm" onClick={() => mover(i, -1)} disabled={i === 0} aria-label="Subir pregunta">
-                  <ArrowUp size={14} />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => mover(i, 1)}
-                  disabled={i === form.preguntas.length - 1}
-                  aria-label="Bajar pregunta"
-                >
-                  <ArrowDown size={14} />
-                </Button>
-                {confirmarBorrarPreguntaClave === p.clave ? (
-                  <span className="inline-flex items-center gap-1.5 ml-1">
-                    <span className="text-xs text-ink-muted">¿Eliminar?</span>
-                    <Button variant="danger" size="sm" onClick={() => quitarPregunta(i)}>
-                      Sí, eliminar
-                    </Button>
-                    <Button variant="secondary" size="sm" onClick={() => setConfirmarBorrarPreguntaClave(null)}>
-                      Cancelar
-                    </Button>
-                  </span>
-                ) : (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={form.preguntas.length <= 1}
-                    onClick={() => solicitarQuitarPregunta(i)}
-                    aria-label="Eliminar pregunta"
-                  >
-                    <Trash2 size={14} />
-                    Eliminar
-                  </Button>
-                )}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left Sticky Sidebar: Mapa del Cuestionario */}
+        <aside className="lg:col-span-4 lg:sticky lg:top-6 flex flex-col gap-4">
+          <div className="bg-surface border border-line rounded-lg overflow-hidden">
+            <div className="h-1 bg-ochre" />
+            <div className="bg-moss-900 text-paper px-5 py-4 flex flex-col gap-2">
+              <span className="text-[11px] font-medium uppercase tracking-widest text-paper/70">
+                Mapa del cuestionario
               </span>
+              <p className="font-display text-xl font-medium text-paper leading-snug break-words">
+                {form.titulo.trim() || 'Cuestionario sin título'}
+              </p>
+              {form.materia.trim() && (
+                <span className="inline-flex items-center self-start rounded-md border border-ochre/40 bg-ochre/20 px-2 py-0.5 text-xs font-medium text-ochre-50">
+                  {form.materia.trim()}
+                </span>
+              )}
             </div>
 
-            <div className="p-5 flex flex-col gap-4">
-              <Field label="Enunciado">
-                <Textarea
-                  value={p.enunciado}
-                  onChange={(event) => cambiarPregunta(i, { enunciado: event.target.value })}
-                  placeholder="Escribe aquí la pregunta que verán los estudiantes..."
-                  className="min-h-16"
+            <div className="px-5 py-4 flex flex-col gap-4">
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-ink tnum">
+                    {preguntasListas} de {form.preguntas.length}{' '}
+                    {form.preguntas.length === 1 ? 'pregunta lista' : 'preguntas listas'}
+                  </span>
+                  <span className="text-ink-muted tnum font-semibold">{progresoPct}%</span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-paper border border-line overflow-hidden">
+                  <div
+                    className={`h-full transition-[width] duration-300 ${
+                      progresoPct === 100 ? 'bg-moss-500' : 'bg-ochre'
+                    }`}
+                    style={{ width: `${progresoPct}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-paper/60 px-3 py-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 text-ink-muted">
+                  <Clock size={13} className="text-moss-600" />
+                  Duración estimada
+                </span>
+                <span className="font-semibold text-ink tnum">~{duracionEstimadaMin} min</span>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium text-ink-muted flex items-center gap-1.5">
+                  <Tag size={12} className="text-ink-faint" />
+                  Temas detectados ({temasUnicos.length})
+                </span>
+                {temasUnicos.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {temasUnicos.map((tema) => (
+                      <Badge key={tema} tone="moss">
+                        {tema}
+                      </Badge>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-ink-faint">
+                    Etiqueta el tema en cada pregunta para activar el diagnóstico por tema.
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <Card title={`Preguntas (${form.preguntas.length}/${MAX_PREGUNTAS})`} bodyClassName="p-3 gap-2">
+            <nav aria-label="Navegador de preguntas" className="flex flex-col gap-1 max-h-[320px] overflow-y-auto pr-0.5">
+              {form.preguntas.map((p, idx) => {
+                const lista = estadoPreguntas[idx]
+                return (
+                  <button
+                    key={p.clave}
+                    type="button"
+                    onClick={() => irAPregunta(idx)}
+                    className="w-full text-left rounded-lg border border-transparent hover:border-line hover:bg-paper/80 px-2.5 py-2 flex items-center gap-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
+                  >
+                    <span
+                      className={`w-6 h-6 rounded-md text-xs font-semibold tnum flex items-center justify-center shrink-0 ${
+                        lista
+                          ? 'bg-moss-50 text-moss-700 border border-moss-200'
+                          : 'bg-ochre-50 text-ochre-700 border border-ochre/40'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <span
+                      className={`flex-1 min-w-0 truncate text-xs ${
+                        p.enunciado.trim() ? 'text-ink font-medium' : 'text-ink-faint italic'
+                      }`}
+                    >
+                      {p.enunciado.trim() || 'Pregunta sin enunciado'}
+                    </span>
+                    {lista ? (
+                      <CheckCircle2 size={14} className="text-moss-600 shrink-0" aria-label="Lista" />
+                    ) : (
+                      <span className="w-2 h-2 rounded-full bg-ochre shrink-0" aria-label="Incompleta" />
+                    )}
+                  </button>
+                )
+              })}
+            </nav>
+
+            <div className="border-t border-line pt-2.5">
+              <Button
+                variant="secondary"
+                size="sm"
+                full
+                onClick={agregarPregunta}
+                disabled={form.preguntas.length >= MAX_PREGUNTAS}
+              >
+                <Plus size={14} />
+                Nueva pregunta
+              </Button>
+            </div>
+          </Card>
+        </aside>
+
+        {/* Right Main Canvas */}
+        <div className="lg:col-span-8 flex flex-col gap-5">
+          <Card title="Datos generales">
+            <div className="flex flex-col gap-4">
+              <Field label="Título" help={`${form.titulo.length} / ${MAX_TITULO} caracteres`}>
+                <Input
+                  type="text"
+                  maxLength={MAX_TITULO}
+                  value={form.titulo}
+                  onChange={campo('titulo')}
+                  placeholder="Ej. Diagnóstico de consultas SQL"
                 />
               </Field>
 
-              <fieldset className="flex flex-col gap-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <legend className="text-sm font-medium text-ink">Opciones de respuesta</legend>
-                  <span className="text-xs text-ink-faint tnum">
-                    {p.opciones.length} de {MAX_OPCIONES}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {p.opciones.map((opcion, j) => {
-                    const letra = LETRAS_OPCION[j] || String(j + 1)
-                    const esCorrecta = p.correcta_index === j
+              <div className="flex flex-col gap-2">
+                <Field label="Materia (opcional)">
+                  <Input
+                    type="text"
+                    list="materias-comunes"
+                    value={form.materia}
+                    onChange={campo('materia')}
+                    placeholder="Ej. Base de Datos"
+                  />
+                </Field>
+                <datalist id="materias-comunes">
+                  {MATERIAS_COMUNES.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {MATERIA_CHIPS.map((m) => {
+                    const activa = form.materia.trim().toLowerCase() === m.toLowerCase()
                     return (
-                      <div
-                        key={j}
-                        className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 transition-colors ${
-                          esCorrecta
-                            ? 'border-moss-400 bg-moss-50/70 ring-1 ring-moss-300/60'
-                            : 'border-line-strong bg-surface hover:border-ink-faint'
+                      <button
+                        key={m}
+                        type="button"
+                        aria-pressed={activa}
+                        onClick={() => setForm((f) => ({ ...f, materia: activa ? '' : m }))}
+                        className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                          activa
+                            ? 'bg-moss-500 text-white border-moss-500'
+                            : 'bg-paper text-ink-muted border-line-strong hover:border-moss-400 hover:text-moss-700'
                         }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => cambiarPregunta(i, { correcta_index: j })}
-                          aria-pressed={esCorrecta}
-                          aria-label={`Marcar la opción ${letra} como correcta`}
-                          title={esCorrecta ? 'Respuesta correcta' : `Marcar ${letra} como correcta`}
-                          className={`w-7 h-7 rounded-md text-xs font-semibold flex items-center justify-center shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
-                            esCorrecta
-                              ? 'bg-moss-500 text-white'
-                              : 'bg-paper border border-line-strong text-ink-muted hover:border-moss-400 hover:text-moss-700'
-                          }`}
-                        >
-                          {letra}
-                        </button>
-
-                        <input
-                          type="text"
-                          aria-label={`Opción ${letra} de la pregunta ${i + 1}`}
-                          value={opcion}
-                          onChange={(event) => cambiarOpcion(i, j, event.target.value)}
-                          placeholder={`Opción ${letra}`}
-                          className="flex-1 min-w-0 bg-transparent text-sm text-ink placeholder:text-ink-faint focus:outline-none"
-                        />
-
-                        {esCorrecta && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-moss-100 text-moss-800 px-1.5 py-0.5 text-[11px] font-medium shrink-0">
-                            <CheckCircle2 size={12} aria-hidden="true" />
-                            Correcta
-                          </span>
-                        )}
-
-                        {p.opciones.length > MIN_OPCIONES && (
-                          <button
-                            type="button"
-                            onClick={() => quitarOpcion(i, j)}
-                            aria-label={`Quitar la opción ${letra}`}
-                            className="p-1 text-ink-faint hover:text-danger rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 shrink-0"
-                          >
-                            <X size={14} />
-                          </button>
-                        )}
-                      </div>
+                        {m}
+                      </button>
                     )
                   })}
                 </div>
+              </div>
 
-                {p.opciones.length < MAX_OPCIONES && (
-                  <div>
-                    <Button variant="ghost" size="sm" onClick={() => agregarOpcion(i)}>
-                      <Plus size={13} />
-                      Añadir opción
-                    </Button>
-                  </div>
-                )}
-              </fieldset>
+              <Field label="Descripción (opcional)">
+                <Textarea
+                  value={form.descripcion}
+                  onChange={campo('descripcion')}
+                  placeholder="Breve resumen del objetivo o contenido de este cuestionario..."
+                  className="min-h-16"
+                />
+              </Field>
             </div>
           </Card>
-        ))}
 
-        <div className="border-t border-line pt-4 flex flex-wrap items-center justify-between gap-3">
-          <Button variant="secondary" onClick={agregarPregunta} disabled={form.preguntas.length >= MAX_PREGUNTAS}>
-            <Plus size={15} />
-            Agregar pregunta
-          </Button>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Button variant="secondary" onClick={volver} disabled={guardando}>
-              Cancelar
-            </Button>
-            <Button type="submit" disabled={guardando}>
-              {guardando ? 'Guardando...' : 'Guardar cuestionario'}
-            </Button>
-          </div>
+          <section className="flex flex-col gap-4">
+            <div className="flex flex-col gap-1">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-base font-semibold text-ink tnum">Preguntas ({form.preguntas.length})</h3>
+                <span className="text-xs text-ink-faint tnum">Máximo {MAX_PREGUNTAS} preguntas</span>
+              </div>
+              <p className="text-xs text-ink-muted">
+                Haz clic en la letra (A, B, C o D) para marcar la respuesta correcta. Etiquetar el tema en cada pregunta
+                habilita los diagnósticos y recomendaciones por tema.
+              </p>
+            </div>
+
+            {form.preguntas.map((p, i) => {
+              const completa = estadoPreguntas[i]
+              return (
+                <div
+                  key={p.clave}
+                  id={`pregunta-${i}`}
+                  className={`scroll-mt-6 bg-surface border border-line border-l-4 rounded-lg ${
+                    completa ? 'border-l-moss-600' : 'border-l-ochre'
+                  }`}
+                >
+                  <div className="bg-paper/70 border-b border-line px-5 py-3 flex flex-wrap items-center justify-between gap-3 rounded-tr-lg">
+                    <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+                      <Badge tone={completa ? 'moss' : 'warning'} className="tnum font-semibold shrink-0">
+                        Pregunta {i + 1}
+                      </Badge>
+                      <Input
+                        type="text"
+                        fullWidth={false}
+                        aria-label={`Tema de la pregunta ${i + 1}`}
+                        value={p.tema}
+                        onChange={(event) => cambiarPregunta(i, { tema: event.target.value })}
+                        placeholder="Tema (ej. JOINs, Ecuaciones)"
+                        className="w-48 sm:w-56 py-1.5 text-xs bg-surface"
+                      />
+                    </div>
+
+                    <span className="flex flex-wrap items-center gap-1 shrink-0">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => mover(i, -1)}
+                        disabled={i === 0}
+                        aria-label="Subir pregunta"
+                        title="Subir pregunta"
+                      >
+                        <ArrowUp size={14} />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => mover(i, 1)}
+                        disabled={i === form.preguntas.length - 1}
+                        aria-label="Bajar pregunta"
+                        title="Bajar pregunta"
+                      >
+                        <ArrowDown size={14} />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => duplicarPregunta(i)}
+                        disabled={form.preguntas.length >= MAX_PREGUNTAS}
+                        aria-label={`Duplicar pregunta ${i + 1}`}
+                        title="Duplicar pregunta"
+                      >
+                        <Copy size={14} />
+                      </Button>
+                      {confirmarBorrarPreguntaClave === p.clave ? (
+                        <span className="inline-flex items-center gap-1.5 ml-1">
+                          <span className="text-xs text-ink-muted">¿Eliminar?</span>
+                          <Button variant="danger" size="sm" onClick={() => quitarPregunta(i)}>
+                            Sí, eliminar
+                          </Button>
+                          <Button variant="secondary" size="sm" onClick={() => setConfirmarBorrarPreguntaClave(null)}>
+                            Cancelar
+                          </Button>
+                        </span>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={form.preguntas.length <= 1}
+                          onClick={() => solicitarQuitarPregunta(i)}
+                          aria-label="Eliminar pregunta"
+                          title="Eliminar pregunta"
+                        >
+                          <Trash2 size={14} />
+                        </Button>
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="p-5 flex flex-col gap-4">
+                    <Field label="Enunciado">
+                      <Textarea
+                        value={p.enunciado}
+                        onChange={(event) => cambiarPregunta(i, { enunciado: event.target.value })}
+                        placeholder="Escribe aquí la pregunta que verán los estudiantes..."
+                        className="min-h-16"
+                      />
+                    </Field>
+
+                    <fieldset className="flex flex-col gap-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <legend className="text-sm font-medium text-ink">Opciones de respuesta</legend>
+                        <span className="text-xs text-ink-faint tnum">
+                          {p.opciones.length} de {MAX_OPCIONES}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {p.opciones.map((opcion, j) => {
+                          const letra = LETRAS_OPCION[j] || String(j + 1)
+                          const esCorrecta = p.correcta_index === j
+                          return (
+                            <div
+                              key={j}
+                              className={`flex items-center gap-2.5 rounded-lg border px-3 py-2.5 transition-colors ${
+                                esCorrecta
+                                  ? 'border-moss-400 bg-moss-50/75 ring-1 ring-moss-300/60'
+                                  : 'border-line-strong bg-surface hover:border-ink-faint'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => cambiarPregunta(i, { correcta_index: j })}
+                                aria-pressed={esCorrecta}
+                                aria-label={`Marcar la opción ${letra} como correcta`}
+                                title={esCorrecta ? 'Respuesta correcta' : `Marcar ${letra} como correcta`}
+                                className={`w-8 h-8 rounded-md text-xs font-bold flex items-center justify-center shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                                  esCorrecta
+                                    ? 'bg-moss-600 text-white'
+                                    : 'bg-paper border border-line-strong text-ink-muted hover:border-moss-400 hover:text-moss-700'
+                                }`}
+                              >
+                                {letra}
+                              </button>
+
+                              <input
+                                type="text"
+                                aria-label={`Opción ${letra} de la pregunta ${i + 1}`}
+                                value={opcion}
+                                onChange={(event) => cambiarOpcion(i, j, event.target.value)}
+                                placeholder={`Opción ${letra}`}
+                                className="flex-1 min-w-0 bg-transparent text-sm text-ink placeholder:text-ink-faint focus:outline-none"
+                              />
+
+                              {esCorrecta && (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-moss-100 text-moss-800 px-1.5 py-0.5 text-[11px] font-medium shrink-0">
+                                  <CheckCircle2 size={12} aria-hidden="true" />
+                                  Correcta
+                                </span>
+                              )}
+
+                              {p.opciones.length > MIN_OPCIONES && (
+                                <button
+                                  type="button"
+                                  onClick={() => quitarOpcion(i, j)}
+                                  aria-label={`Quitar la opción ${letra}`}
+                                  className="p-1 text-ink-faint hover:text-danger rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 shrink-0"
+                                >
+                                  <X size={14} />
+                                </button>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+
+                      {p.opciones.length < MAX_OPCIONES && (
+                        <div>
+                          <Button variant="ghost" size="sm" onClick={() => agregarOpcion(i)}>
+                            <Plus size={13} />
+                            Añadir opción
+                          </Button>
+                        </div>
+                      )}
+                    </fieldset>
+                  </div>
+                </div>
+              )
+            })}
+
+            <div className="border-t border-line pt-4 flex flex-wrap items-center justify-between gap-3">
+              <Button variant="secondary" onClick={agregarPregunta} disabled={form.preguntas.length >= MAX_PREGUNTAS}>
+                <Plus size={15} />
+                Agregar pregunta
+              </Button>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Button variant="secondary" onClick={volver} disabled={guardando}>
+                  Cancelar
+                </Button>
+                <Button type="submit" disabled={guardando}>
+                  {guardando ? 'Guardando...' : 'Guardar cuestionario'}
+                </Button>
+              </div>
+            </div>
+          </section>
         </div>
-      </section>
+      </div>
     </form>
   )
 }

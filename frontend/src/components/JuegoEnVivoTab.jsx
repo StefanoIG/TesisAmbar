@@ -1,20 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { CheckCircle2, Clock, Play, SkipForward, Square, Trophy, Users, WifiOff } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { CheckCircle2, Clock, FileQuestion, Play, ShieldCheck, SkipForward, Square, Trophy, Users, WifiOff } from 'lucide-react'
 import { API_BASE, WS_BASE, fetchConSesion, mensajeDeError } from '../api.js'
 import { LETRAS_OPCION, OPCIONES_JUEGO, useCuentaRegresiva } from '../hooks.js'
 import { plural } from '../formatters.js'
 import Spinner from './Spinner.jsx'
-import CursoSelect, { useCursoFiltro } from './CursoSelect.jsx'
+import CursoSelect, { etiquetaCurso, useCursoFiltro } from './CursoSelect.jsx'
 import {
+  Badge,
   Button,
   Card,
   CopyButton,
   EmptyState,
-  Field,
-  FormFooter,
-  Input,
   Notice,
-  Select,
+  SearchInput,
   Table,
   THead,
   Th,
@@ -27,6 +25,13 @@ import {
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 10000]
 const MAX_REINTENTOS = 8
 const PIN_STORAGE = 'juegoHostActual'
+const TIEMPOS_PRESET = [
+  { segundos: '15', etiqueta: '15s', nota: 'Rápido' },
+  { segundos: '20', etiqueta: '20s', nota: 'Estándar' },
+  { segundos: '30', etiqueta: '30s', nota: 'Pausado' },
+  { segundos: '45', etiqueta: '45s', nota: '' },
+  { segundos: '60', etiqueta: '60s', nota: '' },
+]
 
 function cargarJuegoGuardado() {
   try {
@@ -50,10 +55,12 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
   const [juego, setJuego] = useState(cargarJuegoGuardado) // { pin, link }
   const [cuestionarios, setCuestionarios] = useState(null)
   const [cuestionarioId, setCuestionarioId] = useState('')
+  const [busquedaQuiz, setBusquedaQuiz] = useState('')
   const [tiempo, setTiempo] = useState('20')
   const [invitados, setInvitados] = useState(false)
   const [creando, setCreando] = useState(false)
   const [msg, setMsg] = useState(null)
+  const [intentoCarga, setIntentoCarga] = useState(0)
   const { cursos, cursoId, setCursoId } = useCursoFiltro(sesion, onSesionExpirada)
 
   // Al elegir un curso específico, desmarcar "Permitir invitados" por defecto.
@@ -78,7 +85,10 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
         const data = await response.json()
         if (cancelado) return
         setCuestionarios(data)
-        setCuestionarioId((actual) => actual || (data[0] ? String(data[0].id) : ''))
+        setCuestionarioId((actual) => {
+          if (actual && data.some((c) => String(c.id) === String(actual))) return actual
+          return data[0] ? String(data[0].id) : ''
+        })
       } catch (error) {
         if (!cancelado) {
           setCuestionarios([])
@@ -90,12 +100,40 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
     return () => {
       cancelado = true
     }
-  }, [juego, sesion.token, onSesionExpirada])
+  }, [juego, intentoCarga, sesion.token, onSesionExpirada])
+
+  function reintentarCarga() {
+    setCuestionarios(null)
+    setMsg(null)
+    setIntentoCarga((n) => n + 1)
+  }
+
+  const cuestionariosFiltrados = useMemo(() => {
+    if (!cuestionarios) return []
+    const q = busquedaQuiz.trim().toLowerCase()
+    if (!q) return cuestionarios
+    return cuestionarios.filter(
+      (c) =>
+        (c.titulo || '').toLowerCase().includes(q) ||
+        (c.materia || '').toLowerCase().includes(q) ||
+        (c.descripcion || '').toLowerCase().includes(q)
+    )
+  }, [cuestionarios, busquedaQuiz])
+
+  const cuestionarioSeleccionado = useMemo(
+    () => (cuestionarios || []).find((c) => String(c.id) === String(cuestionarioId)) || null,
+    [cuestionarios, cuestionarioId]
+  )
+
+  const cursoSeleccionado = useMemo(
+    () => (cursos || []).find((c) => String(c.id) === String(cursoId)) || null,
+    [cursos, cursoId]
+  )
 
   async function crearJuego(event) {
     event.preventDefault()
     const segundos = parseInt(tiempo, 10)
-    if (!cuestionarioId) {
+    if (!cuestionarioSeleccionado) {
       setMsg({ texto: 'Selecciona un cuestionario.', ok: false })
       return
     }
@@ -112,10 +150,10 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            cuestionario_id: Number(cuestionarioId),
+            cuestionario_id: Number(cuestionarioSeleccionado.id),
             tiempo_por_pregunta: segundos,
             permitir_invitados: invitados,
-            ...(cursoId ? { curso_id: Number(cursoId) } : {}),
+            curso_id: cursoSeleccionado ? Number(cursoSeleccionado.id) : null,
           }),
         },
         sesion.token,
@@ -140,54 +178,155 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
   }
 
   if (!juego) {
-    return (
-      <Card
-        className="max-w-2xl"
-        title="Nueva partida en vivo"
-        description="Elige un cuestionario, comparte el PIN o el enlace con tus estudiantes y maneja las preguntas desde aquí."
-      >
-        {cuestionarios === null && <Spinner label="Cargando cuestionarios..." />}
-        {cuestionarios && cuestionarios.length === 0 && (
-          <EmptyState title="No hay cuestionarios disponibles">
-            Crea uno en la sección Cuestionarios para poder iniciar una partida.
-          </EmptyState>
-        )}
-        {cuestionarios && cuestionarios.length > 0 && (
-          <form onSubmit={crearJuego} className="flex flex-col gap-5">
-            <Field label="Cuestionario">
-              <Select value={cuestionarioId} onChange={(event) => setCuestionarioId(event.target.value)}>
-                {cuestionarios.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.titulo} ({plural(c.total_preguntas, 'pregunta', 'preguntas')})
-                  </option>
-                ))}
-              </Select>
-            </Field>
+    const segundosNum = parseInt(tiempo, 10) || 20
+    const totalPreguntas = cuestionarioSeleccionado?.total_preguntas || 0
+    const duracionEstimadaMin = Math.max(1, Math.ceil((totalPreguntas * (segundosNum + 5)) / 60))
+    const accesoInfo = cursoSeleccionado
+      ? invitados
+        ? { label: 'Matriculados + invitados', tone: 'warning' }
+        : { label: 'Solo matriculados', tone: 'moss' }
+      : invitados
+        ? { label: 'Invitados permitidos', tone: 'warning' }
+        : { label: 'Cuentas registradas', tone: 'neutral' }
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-              <CursoSelect
-                cursos={cursos}
-                value={cursoId}
-                onChange={cambiarCurso}
-                label="Curso (opcional)"
-                todos="Sin curso (abierto a todos)"
-                help="Restringe la entrada a estudiantes matriculados en el curso."
+    if (cuestionarios === null) {
+      return <Spinner label="Cargando cuestionarios..." />
+    }
+    if (cuestionarios.length === 0) {
+      return (
+        <Card
+          className="max-w-2xl"
+          title="Consola de lanzamiento"
+          description="Elige un cuestionario, comparte el PIN o el enlace con tus estudiantes y dirige las preguntas en tiempo real."
+        >
+          {msg && !msg.ok ? (
+            <Notice tone="danger">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span>{msg.texto}</span>
+                <Button size="sm" variant="secondary" onClick={reintentarCarga}>
+                  Reintentar
+                </Button>
+              </div>
+            </Notice>
+          ) : (
+            <EmptyState title="No hay cuestionarios disponibles">
+              Crea uno en la sección Cuestionarios para poder iniciar una partida en vivo.
+            </EmptyState>
+          )}
+        </Card>
+      )
+    }
+
+    return (
+      <form onSubmit={crearJuego} className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left: Quiz Picker + Rules */}
+        <div className="lg:col-span-7 flex flex-col gap-5">
+          <Card
+            title="01 · Elige el cuestionario"
+            description="Selecciona el banco de preguntas que guiará esta partida en vivo."
+          >
+            {cuestionarios.length > 4 && (
+              <SearchInput
+                value={busquedaQuiz}
+                onChange={setBusquedaQuiz}
+                ariaLabel="Buscar cuestionario"
+                placeholder="Buscar por título o materia..."
               />
-              <Field label="Segundos por pregunta" help="Entre 5 y 120 segundos.">
-                <Input
-                  type="number"
-                  min="5"
-                  max="120"
-                  value={tiempo}
-                  onChange={(event) => setTiempo(event.target.value)}
-                />
-              </Field>
+            )}
+
+            {cuestionariosFiltrados.length === 0 ? (
+              <EmptyState>No hay cuestionarios que coincidan con «{busquedaQuiz.trim()}».</EmptyState>
+            ) : (
+              <div
+                className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[340px] overflow-y-auto pr-1"
+                role="radiogroup"
+                aria-label="Seleccionar cuestionario"
+              >
+                {cuestionariosFiltrados.map((q) => {
+                  const seleccionado = String(q.id) === String(cuestionarioId)
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={seleccionado}
+                      onClick={() => setCuestionarioId(String(q.id))}
+                      disabled={creando}
+                      className={`text-left rounded-lg border p-4 transition-colors flex flex-col justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                        seleccionado
+                          ? 'border-moss-500 bg-moss-50/75 ring-1 ring-moss-300/60'
+                          : 'border-line-strong bg-surface hover:border-moss-400 hover:bg-paper/40'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-sm font-semibold text-ink leading-snug line-clamp-2">{q.titulo}</p>
+                        {seleccionado ? (
+                          <CheckCircle2 size={16} className="text-moss-600 shrink-0 mt-0.5" />
+                        ) : (
+                          <span className="w-4 h-4 rounded-full border border-line-strong shrink-0 mt-0.5" />
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {q.materia && <Badge tone="moss">{q.materia}</Badge>}
+                        {q.es_ejemplo && <Badge tone="clay">Ejemplo</Badge>}
+                        <span className="text-xs text-ink-muted tnum ml-auto">
+                          {plural(q.total_preguntas, 'pregunta', 'preguntas')}
+                        </span>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </Card>
+
+          <Card
+            title="02 · Ritmo y participantes"
+            description="Ajusta el ritmo por pregunta y define qué estudiantes pueden entrar a la sala."
+          >
+            <CursoSelect
+              cursos={cursos}
+              value={cursoId}
+              onChange={cambiarCurso}
+              label="Curso destino (opcional)"
+              todos="Sala abierta (sin curso específico)"
+              help="Si eliges un curso, solo podrán entrar los estudiantes matriculados en él."
+            />
+
+            <div className="flex flex-col gap-2">
+              <span className="text-sm font-medium text-ink">Tiempo por pregunta</span>
+              <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Tiempo por pregunta">
+                {TIEMPOS_PRESET.map((preset) => {
+                  const activo = tiempo === preset.segundos
+                  return (
+                    <button
+                      key={preset.segundos}
+                      type="button"
+                      aria-pressed={activo}
+                      onClick={() => setTiempo(preset.segundos)}
+                      disabled={creando}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium tnum transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 ${
+                        activo
+                          ? 'bg-moss-500 text-white border-moss-500'
+                          : 'bg-surface text-ink border-line-strong hover:border-moss-400 hover:text-moss-700'
+                      }`}
+                    >
+                      <Clock size={13} className={activo ? 'text-moss-100' : 'text-ink-faint'} />
+                      <span className="font-semibold">{preset.etiqueta}</span>
+                      {preset.nota && (
+                        <span className={activo ? 'text-moss-100' : 'text-ink-muted'}>· {preset.nota}</span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
             </div>
 
             <ToggleRow
               label="Permitir invitados sin cuenta"
               help={
-                cursoId
+                cursoSeleccionado
                   ? 'Si lo activas, también podrán entrar invitados sin cuenta aunque el curso esté restringido. Sus resultados no se guardan.'
                   : 'Los invitados participan en la partida pero su resultado no se guarda en ningún progreso.'
               }
@@ -195,17 +334,86 @@ export default function JuegoEnVivoTab({ sesion, onSesionExpirada, onVerHistoria
               onChange={setInvitados}
               disabled={creando}
             />
+          </Card>
+        </div>
 
-            {msg && <Notice tone={msg.ok ? 'success' : 'danger'}>{msg.texto}</Notice>}
+        {/* Right Sticky: Live Launch Summary Ticket */}
+        <aside className="lg:col-span-5 lg:sticky lg:top-6">
+          <div className="bg-surface border border-line rounded-lg overflow-hidden">
+            <div className="h-1 bg-ochre" />
+            <div className="bg-moss-900 text-paper px-6 py-5 flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-widest text-paper/70">
+                  Consola de lanzamiento
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-md border border-ochre/40 bg-ochre/20 px-2 py-0.5 text-xs font-medium text-ochre-50">
+                  En vivo
+                </span>
+              </div>
 
-            <FormFooter>
-              <Button type="submit" disabled={creando}>
-                {creando ? 'Creando sala...' : 'Crear sala'}
+              <h3 className="font-display text-2xl font-medium text-paper leading-snug break-words">
+                {cuestionarioSeleccionado?.titulo || 'Selecciona un cuestionario'}
+              </h3>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs text-paper/80">
+                {cuestionarioSeleccionado?.materia && (
+                  <span className="rounded-md bg-white/10 border border-white/15 px-2 py-0.5">
+                    {cuestionarioSeleccionado.materia}
+                  </span>
+                )}
+                {cuestionarioSeleccionado?.es_ejemplo && (
+                  <span className="rounded-md bg-ochre/20 border border-ochre/40 text-ochre-50 px-2 py-0.5">
+                    Ejemplo
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="px-6 py-5 flex flex-col gap-4">
+              <div className="grid grid-cols-3 gap-2.5 text-center">
+                <div className="rounded-lg border border-line bg-paper/60 px-2.5 py-2.5">
+                  <p className="text-[11px] text-ink-muted">Preguntas</p>
+                  <p className="font-display text-xl font-medium text-ink tnum mt-0.5">{totalPreguntas}</p>
+                </div>
+                <div className="rounded-lg border border-line bg-paper/60 px-2.5 py-2.5">
+                  <p className="text-[11px] text-ink-muted">Por pregunta</p>
+                  <p className="font-display text-xl font-medium text-ink tnum mt-0.5">{segundosNum}s</p>
+                </div>
+                <div className="rounded-lg border border-line bg-paper/60 px-2.5 py-2.5">
+                  <p className="text-[11px] text-ink-muted">Duración</p>
+                  <p className="font-display text-xl font-medium text-ink tnum mt-0.5">~{duracionEstimadaMin}m</p>
+                </div>
+              </div>
+
+              <div className="border-t border-dashed border-line-strong pt-4 flex flex-col gap-3 text-xs">
+                <div className="flex items-start justify-between gap-3">
+                  <span className="text-ink-muted inline-flex items-center gap-1.5 shrink-0">
+                    <FileQuestion size={13} className="text-ink-faint" />
+                    Curso destino
+                  </span>
+                  <span className="font-medium text-ink text-right">
+                    {cursoSeleccionado ? etiquetaCurso(cursoSeleccionado) : 'Sala abierta'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-ink-muted inline-flex items-center gap-1.5 shrink-0">
+                    <ShieldCheck size={13} className="text-ink-faint" />
+                    Acceso a la sala
+                  </span>
+                  <Badge tone={accesoInfo.tone}>{accesoInfo.label}</Badge>
+                </div>
+              </div>
+
+              {msg && <Notice tone={msg.ok ? 'success' : 'danger'}>{msg.texto}</Notice>}
+
+              <Button type="submit" size="lg" full disabled={creando || !cuestionarioSeleccionado}>
+                <Play size={15} />
+                {creando ? 'Creando sala...' : 'Lanzar sala en vivo'}
               </Button>
-            </FormFooter>
-          </form>
-        )}
-      </Card>
+            </div>
+          </div>
+        </aside>
+      </form>
     )
   }
 
