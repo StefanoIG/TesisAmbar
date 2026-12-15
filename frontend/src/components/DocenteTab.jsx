@@ -24,6 +24,16 @@ import {
   tonoSeveridad,
   tonoTendencia,
 } from '../formatters.js'
+import {
+  animate,
+  DURATION,
+  EASE,
+  stagger,
+  useAnimeScope,
+  useEntrance,
+  useStagger,
+  utils,
+} from '../motion.js'
 import Spinner from './Spinner.jsx'
 import StatTile from './StatTile.jsx'
 import ProgresoPanel from './ProgresoPanel.jsx'
@@ -62,6 +72,9 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
   const [claveTemporal, setClaveTemporal] = useState(null)
   const [resetError, setResetError] = useState('')
   const progresoRef = useRef(null)
+  const kpiRef = useRef(null)
+  const alertasListRef = useRef(null)
+  const sinActividadRef = useRef(null)
   const { cursos, cursoId, setCursoId } = useCursoFiltro(sesion, onSesionExpirada)
 
   useEffect(() => {
@@ -188,6 +201,32 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
   const sinActividad = alertas?.estudiantes_sin_actividad || []
   const severidad = alertas?.resumen_severidad || null
 
+  useStagger(
+    kpiRef,
+    '[data-kpi-tile]',
+    { y: 10, step: 50, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(conDatos) },
+    [Boolean(conDatos), cursoId]
+  )
+
+  useStagger(
+    alertasListRef,
+    '[data-alerta-card]',
+    { y: 10, step: 45, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(conDatos) },
+    [alertas, cursoId, umbral]
+  )
+
+  useEntrance(
+    progresoRef,
+    { y: 12, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(seleccionado) },
+    [seleccionado?.student_id]
+  )
+
+  useEntrance(
+    sinActividadRef,
+    { y: 6, duration: DURATION.fast, ease: EASE.out, enabled: mostrarSinActividad },
+    [mostrarSinActividad]
+  )
+
   const texto = busqueda.trim().toLowerCase()
   const filtrados = estudiantesUnificados.filter(
     (e) =>
@@ -218,7 +257,7 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
       {conDatos && (
         <>
           <div className="flex flex-col gap-3">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div ref={kpiRef} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <StatTile label="Estudiantes" value={estudiantesUnificados.length} />
               <StatTile label="Promedio del curso" value={promedioCursoTexto} />
               <StatTile label="Necesitan atención" value={alertas.total_alertas} />
@@ -301,7 +340,7 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
                 Ningún estudiante evaluado está por debajo de {umbral} puntos ni presenta señales de riesgo activo.
               </EmptyState>
             ) : (
-              <div className="flex flex-col gap-3">
+              <div ref={alertasListRef} className="flex flex-col gap-3">
                 {alertas.estudiantes_en_riesgo.map((est) => {
                   const info = mapaEstudiantes.get(est.student_id)
                   const perfilVel = est.perfil_velocidad?.perfil
@@ -313,7 +352,7 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
                         ? 'border-ochre/45 bg-ochre-50/40'
                         : 'border-line bg-paper/50'
                   return (
-                    <div key={est.student_id} className={`rounded-lg border p-4 flex flex-col gap-3 ${bordeSev}`}>
+                    <div key={est.student_id} data-alerta-card="" className={`rounded-lg border p-4 flex flex-col gap-3 ${bordeSev}`}>
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="flex flex-col gap-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
@@ -389,7 +428,7 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
                   <Badge tone="neutral">Sin actividad</Badge>
                 </button>
                 {mostrarSinActividad && (
-                  <div className="rounded-lg border border-line bg-paper/60 p-3.5 flex flex-col gap-2.5">
+                  <div ref={sinActividadRef} className="rounded-lg border border-line bg-paper/60 p-3.5 flex flex-col gap-2.5">
                     <p className="text-xs text-ink-muted">
                       Estos estudiantes no se mezclan con el riesgo académico porque aún no registran intentos. Haz clic
                       para revisar su ficha.
@@ -549,13 +588,44 @@ export default function DocenteTab({ sesion, onSesionExpirada }) {
 }
 
 function RendimientoCurso({ estudiantes }) {
+  const rootRef = useRef(null)
   const evaluados = estudiantes.filter((e) => e.promedio != null)
-  if (evaluados.length === 0) return null
-
   const sobresaliente = evaluados.filter((e) => e.promedio >= 85).length
   const satisfactorio = evaluados.filter((e) => e.promedio >= 60 && e.promedio < 85).length
   const enRiesgo = evaluados.filter((e) => e.promedio < 60).length
   const total = evaluados.length
+
+  useAnimeScope(
+    rootRef,
+    () => {
+      if (total === 0) return
+      const root = rootRef.current
+      if (!root) return
+      const segs = root.querySelectorAll('[data-band-bar]')
+      if (segs.length) {
+        animate(segs, {
+          scaleX: [0, 1],
+          delay: stagger(70),
+          duration: DURATION.slow,
+          ease: EASE.expo,
+        })
+      }
+      const cards = root.querySelectorAll('[data-band-card]')
+      if (cards.length) {
+        animate(cards, {
+          opacity: [0, 1],
+          translateY: [8, 0],
+          delay: stagger(55, { start: 80 }),
+          duration: DURATION.normal,
+          ease: EASE.out,
+          onComplete: utils.cleanInlineStyles,
+        })
+      }
+    },
+    [sobresaliente, satisfactorio, enRiesgo, total]
+  )
+
+  if (evaluados.length === 0) return null
 
   const conteoErrores = {}
   for (const e of estudiantes) {
@@ -579,14 +649,15 @@ function RendimientoCurso({ estudiantes }) {
       icon={BarChart3}
       description={`Distribución de desempeño entre ${plural(total, 'estudiante evaluado', 'estudiantes evaluados')}.`}
     >
-      <div className="flex flex-col gap-4">
+      <div ref={rootRef} className="flex flex-col gap-4">
         <div className="h-3 w-full rounded-full overflow-hidden bg-line flex" aria-hidden="true">
           {bandas.map((b) =>
             b.count > 0 ? (
               <div
                 key={b.label}
-                className={`${b.color} h-full transition-all`}
-                style={{ width: `${(b.count / total) * 100}%` }}
+                data-band-bar=""
+                className={`${b.color} h-full`}
+                style={{ width: `${(b.count / total) * 100}%`, transformOrigin: 'left' }}
                 title={`${b.label}: ${b.count}`}
               />
             ) : null
@@ -597,7 +668,11 @@ function RendimientoCurso({ estudiantes }) {
           {bandas.map((b) => {
             const pct = Math.round((b.count / total) * 100)
             return (
-              <div key={b.label} className="border border-line rounded-lg px-4 py-3 flex items-center justify-between gap-3 bg-paper/50">
+              <div
+                key={b.label}
+                data-band-card=""
+                className="border border-line rounded-lg px-4 py-3 flex items-center justify-between gap-3 bg-paper/50"
+              >
                 <div className="flex items-center gap-2 min-w-0">
                   <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${b.color}`} aria-hidden="true" />
                   <span className="text-xs font-medium text-ink truncate">{b.label}</span>
@@ -627,9 +702,39 @@ function RendimientoCurso({ estudiantes }) {
 }
 
 function DiagnosticoCurso({ diagnostico, onSeleccionarEstudiante }) {
+  const rootRef = useRef(null)
   const recomendaciones = diagnostico.recomendaciones_docente || []
   const dominioTemas = diagnostico.dominio_temas || []
   const gruposRefuerzo = diagnostico.grupos_refuerzo || []
+
+  useAnimeScope(
+    rootRef,
+    () => {
+      const root = rootRef.current
+      if (!root) return
+      const bars = root.querySelectorAll('[data-diag-bar]')
+      if (bars.length) {
+        animate(bars, {
+          scaleX: [0, 1],
+          delay: stagger(45),
+          duration: DURATION.slow,
+          ease: EASE.expo,
+        })
+      }
+      const grupos = root.querySelectorAll('[data-refuerzo-card]')
+      if (grupos.length) {
+        animate(grupos, {
+          opacity: [0, 1],
+          translateY: [10, 0],
+          delay: stagger(55, { start: 80 }),
+          duration: DURATION.normal,
+          ease: EASE.out,
+          onComplete: utils.cleanInlineStyles,
+        })
+      }
+    },
+    [diagnostico]
+  )
 
   if (recomendaciones.length === 0 && dominioTemas.length === 0 && gruposRefuerzo.length === 0) {
     return null
@@ -641,6 +746,7 @@ function DiagnosticoCurso({ diagnostico, onSeleccionarEstudiante }) {
       icon={Compass}
       description="Recomendaciones accionables, mapa de dominio por tema y grupos sugeridos de refuerzo generados a partir de los resultados."
     >
+      <div ref={rootRef} className="flex flex-col gap-5">
       {recomendaciones.length > 0 && (
         <div className="rounded-lg border border-moss-200 bg-moss-50/60 p-4 flex flex-col gap-2.5">
           <h4 className="text-sm font-semibold text-moss-800 flex items-center gap-1.5">
@@ -684,8 +790,12 @@ function DiagnosticoCurso({ diagnostico, onSeleccionarEstudiante }) {
                   </div>
                   <div className="h-2 w-full rounded-full bg-line overflow-hidden" aria-hidden="true">
                     <div
-                      className={`h-full rounded-full transition-all ${barraColor}`}
-                      style={{ width: `${Math.max(4, Math.min(100, Number(t.promedio) || 0))}%` }}
+                      data-diag-bar=""
+                      className={`h-full rounded-full ${barraColor}`}
+                      style={{
+                        width: `${Math.max(4, Math.min(100, Number(t.promedio) || 0))}%`,
+                        transformOrigin: 'left',
+                      }}
                     />
                   </div>
                 </div>
@@ -706,7 +816,7 @@ function DiagnosticoCurso({ diagnostico, onSeleccionarEstudiante }) {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {gruposRefuerzo.map((grupo, idx) => (
-              <div key={`${grupo.tipo}-${grupo.tema}-${idx}`} className="rounded-lg border border-line bg-surface p-4 flex flex-col gap-3">
+              <div key={`${grupo.tipo}-${grupo.tema}-${idx}`} data-refuerzo-card="" className="rounded-lg border border-line bg-surface p-4 flex flex-col gap-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -738,6 +848,7 @@ function DiagnosticoCurso({ diagnostico, onSeleccionarEstudiante }) {
           </div>
         </div>
       )}
+      </div>
     </Card>
   )
 }

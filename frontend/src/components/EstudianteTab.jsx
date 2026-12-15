@@ -1,7 +1,17 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Eraser, Lightbulb, Send, Trophy } from 'lucide-react'
 import { API_BASE, fetchConSesion, mensajeDeError } from '../api.js'
 import { MATERIAS_COMUNES, etiquetaInsignia } from '../formatters.js'
+import {
+  animate,
+  celebrateBurst,
+  DURATION,
+  EASE,
+  popElement,
+  prefersReducedMotion,
+  stagger,
+  utils,
+} from '../motion.js'
 import ProgresoPanel from './ProgresoPanel.jsx'
 import { Badge, Button, Card, Chip, Field, FormFooter, Input, Notice, Select, Textarea } from './ui'
 
@@ -18,6 +28,53 @@ export default function EstudianteTab({ sesion, onSesionExpirada }) {
   const [feedback, setFeedback] = useState(null)
   const [feedbackError, setFeedbackError] = useState('')
   const [recarga, setRecarga] = useState(0)
+  const feedbackRef = useRef(null)
+  const ptsRef = useRef(null)
+
+  useLayoutEffect(() => {
+    const box = feedbackRef.current
+    if (!feedback || !box || prefersReducedMotion()) return undefined
+    const anims = []
+    anims.push(
+      animate(box, {
+        opacity: [0, 1],
+        translateY: [10, 0],
+        duration: DURATION.normal,
+        ease: EASE.out,
+        onComplete: utils.cleanInlineStyles,
+      })
+    )
+    if (ptsRef.current) {
+      const pop = popElement(ptsRef.current, { fromScale: 0.7 })
+      if (pop) anims.push(pop)
+    }
+    const unlockedBadges = box.querySelectorAll('[data-unlocked-badge]')
+    if (unlockedBadges.length) {
+      anims.push(
+        animate(unlockedBadges, {
+          scale: [0.7, 1],
+          opacity: [0, 1],
+          delay: stagger(65, { start: 120 }),
+          ease: EASE.springPop(),
+          onComplete: utils.cleanInlineStyles,
+        })
+      )
+    }
+    let stopBurst = null
+    if (feedback.insignias_desbloqueadas && feedback.insignias_desbloqueadas.length > 0) {
+      stopBurst = celebrateBurst(box, { count: 22, spreadX: 140, spreadY: 95, duration: 950 })
+    }
+    return () => {
+      anims.forEach((a) => {
+        try {
+          a.revert()
+        } catch {
+          // ignore
+        }
+      })
+      stopBurst?.()
+    }
+  }, [feedback])
 
   function toggleError(error) {
     setErroresSeleccionados((prev) =>
@@ -198,13 +255,15 @@ export default function EstudianteTab({ sesion, onSesionExpirada }) {
         </form>
 
         {feedback && (
-          <div className="flex flex-col gap-2.5 pt-2 border-t border-line">
+          <div ref={feedbackRef} className="flex flex-col gap-2.5 pt-2 border-t border-line">
             <Notice tone="success">
               <span>{feedback.mensaje}</span>
               {feedback.puntos_obtenidos ? (
-                <Badge tone="moss" className="ml-2 tnum">
-                  +{feedback.puntos_obtenidos} pts
-                </Badge>
+                <span ref={ptsRef} className="inline-flex ml-2">
+                  <Badge tone="moss" className="tnum">
+                    +{feedback.puntos_obtenidos} pts
+                  </Badge>
+                </span>
               ) : null}
             </Notice>
             <Notice tone="info" icon={Lightbulb}>
@@ -215,9 +274,9 @@ export default function EstudianteTab({ sesion, onSesionExpirada }) {
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-medium">Insignias desbloqueadas:</span>
                   {feedback.insignias_desbloqueadas.map((slug) => (
-                    <Badge key={slug} tone="warning">
-                      {etiquetaInsignia(slug)}
-                    </Badge>
+                    <span key={slug} data-unlocked-badge="" className="inline-flex">
+                      <Badge tone="warning">{etiquetaInsignia(slug)}</Badge>
+                    </span>
                   ))}
                 </div>
               </Notice>

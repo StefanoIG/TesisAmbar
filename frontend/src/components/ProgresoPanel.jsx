@@ -1,6 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Award, CheckCircle2, Clock, Flame, Gauge, Target, TrendingUp } from 'lucide-react'
 import { formatearFecha, pedirJson } from '../api.js'
+import {
+  animate,
+  createTimeline,
+  DURATION,
+  EASE,
+  prefersReducedMotion,
+  stagger,
+  svg,
+  useAnimeScope,
+  utils,
+} from '../motion.js'
 import {
   etiquetaEstadoTema,
   etiquetaInsignia,
@@ -24,6 +35,7 @@ import { Badge, EmptyState, Notice, Table, THead, Th, TBody, Tr, Td } from './ui
 export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, recarga = 0 }) {
   const [estadisticas, setEstadisticas] = useState(null)
   const [error, setError] = useState('')
+  const panelRef = useRef(null)
 
   useEffect(() => {
     let cancelado = false
@@ -52,6 +64,61 @@ export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, rec
     }
   }, [studentId, recarga, sesion, onSesionExpirada])
 
+  useAnimeScope(
+    panelRef,
+    () => {
+      if (!estadisticas) return
+      const root = panelRef.current
+      if (!root) return
+
+      const kpis = root.querySelectorAll('[data-kpi-tile]')
+      if (kpis.length) {
+        animate(kpis, {
+          opacity: [0, 1],
+          translateY: [10, 0],
+          delay: stagger(45),
+          duration: DURATION.normal,
+          ease: EASE.out,
+          onComplete: utils.cleanInlineStyles,
+        })
+      }
+
+      const badges = root.querySelectorAll('[data-badge-pop]')
+      if (badges.length) {
+        animate(badges, {
+          opacity: [0, 1],
+          scale: [0.82, 1],
+          delay: stagger(40, { start: 120 }),
+          ease: EASE.springSnappy(),
+          onComplete: utils.cleanInlineStyles,
+        })
+      }
+
+      const planCards = root.querySelectorAll('[data-plan-card]')
+      if (planCards.length) {
+        animate(planCards, {
+          opacity: [0, 1],
+          translateY: [12, 0],
+          delay: stagger(55, { start: 80 }),
+          duration: DURATION.normal,
+          ease: EASE.out,
+          onComplete: utils.cleanInlineStyles,
+        })
+      }
+
+      const masteryBars = root.querySelectorAll('[data-mastery-bar]')
+      if (masteryBars.length) {
+        animate(masteryBars, {
+          scaleX: [0, 1],
+          delay: stagger(45, { start: 100 }),
+          duration: DURATION.slow,
+          ease: EASE.expo,
+        })
+      }
+    },
+    [estadisticas]
+  )
+
   if (error) return <Notice tone="danger">{error}</Notice>
   if (!estadisticas) return <Spinner label="Cargando progreso..." />
 
@@ -77,7 +144,7 @@ export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, rec
   const mejorRacha = diagnostico?.mejor_racha ?? null
 
   return (
-    <div className="flex flex-col gap-5">
+    <div ref={panelRef} className="flex flex-col gap-5">
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <StatTile label="Puntos totales" value={perfil.puntos_totales ?? 0} />
         <StatTile label="Racha" value={plural(perfil.racha_dias ?? 0, 'día', 'días')} />
@@ -112,9 +179,9 @@ export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, rec
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
           <span>Insignias desbloqueadas:</span>
           {insignias.map((slug) => (
-            <Badge key={slug} tone="warning">
-              {etiquetaInsignia(slug)}
-            </Badge>
+            <span key={slug} data-badge-pop="" className="inline-flex">
+              <Badge tone="warning">{etiquetaInsignia(slug)}</Badge>
+            </span>
           ))}
         </div>
       )}
@@ -132,6 +199,7 @@ export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, rec
             {planEstudio.map((paso, idx) => (
               <div
                 key={`${paso.tema}-${idx}`}
+                data-plan-card=""
                 className="rounded-lg border border-line bg-paper/50 p-3.5 flex flex-col gap-2"
               >
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -211,8 +279,12 @@ export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, rec
                   </div>
                   <div className="h-2 w-full rounded-full bg-line overflow-hidden" aria-hidden="true">
                     <div
-                      className={`h-full rounded-full transition-all ${barraColor}`}
-                      style={{ width: `${Math.max(4, Math.min(100, Number(t.promedio) || 0))}%` }}
+                      data-mastery-bar=""
+                      className={`h-full rounded-full ${barraColor}`}
+                      style={{
+                        width: `${Math.max(4, Math.min(100, Number(t.promedio) || 0))}%`,
+                        transformOrigin: 'left',
+                      }}
                     />
                   </div>
                 </div>
@@ -303,6 +375,11 @@ export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, rec
 }
 
 function GraficoEvolucion({ intentos }) {
+  const svgRef = useRef(null)
+  const lineRef = useRef(null)
+  const areaRef = useRef(null)
+  const thresholdRef = useRef(null)
+
   // Backend entrega los más recientes primero; invertir para orden cronológico (izquierda -> derecha).
   const serie = [...intentos].reverse()
   const width = 560
@@ -331,6 +408,77 @@ function GraficoEvolucion({ intentos }) {
   const areaPath = `${lineaPath} L ${puntos[puntos.length - 1].x.toFixed(1)} ${(padT + innerH).toFixed(1)} L ${puntos[0].x.toFixed(1)} ${(padT + innerH).toFixed(1)} Z`
   const y60 = padT + ((100 - 60) / 100) * innerH
 
+  useLayoutEffect(() => {
+    const svgEl = svgRef.current
+    const lineEl = lineRef.current
+    if (!svgEl || !lineEl || prefersReducedMotion()) return undefined
+
+    const areaEl = areaRef.current
+    const thresholdEl = thresholdRef.current
+    const circles = svgEl.querySelectorAll('[data-chart-dot]')
+    const labels = svgEl.querySelectorAll('[data-chart-label]')
+
+    const drawable = svg.createDrawable(lineEl, 0, 0)
+    const tl = createTimeline({ defaults: { ease: EASE.out } })
+
+    if (thresholdEl) {
+      tl.add(thresholdEl, { opacity: [0, 1], duration: 260 }, 0)
+    }
+
+    tl.add(
+      drawable,
+      {
+        draw: ['0 0', '0 1'],
+        duration: DURATION.chartDraw,
+        ease: EASE.expo,
+      },
+      60
+    )
+
+    if (areaEl) {
+      tl.add(areaEl, { opacity: [0, 1], duration: 420 }, 240)
+    }
+
+    if (circles.length) {
+      tl.add(
+        circles,
+        {
+          scale: [0, 1],
+          opacity: [0, 1],
+          delay: stagger(45),
+          ease: EASE.springSnappy(),
+        },
+        260
+      )
+    }
+
+    if (labels.length) {
+      tl.add(
+        labels,
+        {
+          opacity: [0, 1],
+          translateY: [4, 0],
+          delay: stagger(45),
+          duration: 260,
+        },
+        320
+      )
+    }
+
+    return () => {
+      try {
+        tl.revert()
+      } catch {
+        // ignore
+      }
+      lineEl.removeAttribute('pathLength')
+      lineEl.removeAttribute('stroke-dasharray')
+      lineEl.removeAttribute('stroke-dashoffset')
+      lineEl.removeAttribute('draw')
+      lineEl.style.strokeLinecap = ''
+    }
+  }, [lineaPath])
+
   return (
     <section className="border border-line rounded-lg bg-paper/60 p-4 flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
@@ -342,6 +490,7 @@ function GraficoEvolucion({ intentos }) {
       </div>
       <div className="w-full overflow-x-auto">
         <svg
+          ref={svgRef}
           viewBox={`0 0 ${width} ${height}`}
           role="img"
           aria-label={`Gráfico de evolución de puntajes de los últimos ${serie.length} intentos`}
@@ -351,7 +500,7 @@ function GraficoEvolucion({ intentos }) {
             const y = padT + ((100 - marca) / 100) * innerH
             const esUmbral = marca === 60
             return (
-              <g key={marca}>
+              <g key={marca} ref={esUmbral ? thresholdRef : undefined}>
                 <line
                   x1={padL}
                   y1={y}
@@ -374,8 +523,8 @@ function GraficoEvolucion({ intentos }) {
             )
           })}
 
-          <path d={areaPath} fill="#3D6B52" fillOpacity="0.10" />
-          <path d={lineaPath} fill="none" stroke="#3D6B52" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round" />
+          <path ref={areaRef} d={areaPath} fill="#3D6B52" fillOpacity="0.10" />
+          <path ref={lineRef} d={lineaPath} fill="none" stroke="#3D6B52" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round" />
 
           {puntos.map((p, idx) => {
             const enRiesgo = p.score < 60
@@ -383,14 +532,17 @@ function GraficoEvolucion({ intentos }) {
               <g key={idx}>
                 <title>{`${p.tema} · ${p.score} pts (${p.fecha})`}</title>
                 <circle
+                  data-chart-dot=""
                   cx={p.x}
                   cy={p.y}
                   r="4.5"
                   fill={enRiesgo ? '#B4443A' : '#3D6B52'}
                   stroke="#FFFFFF"
                   strokeWidth="2"
+                  style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
                 />
                 <text
+                  data-chart-label=""
                   x={p.x}
                   y={Math.max(12, p.y - 9)}
                   textAnchor="middle"

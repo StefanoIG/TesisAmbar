@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Clock, Compass, Download, Lightbulb, RotateCw } from 'lucide-react'
 import { API_BASE, descargarArchivo, fetchConSesion, formatearFecha, mensajeDeError } from '../api.js'
 import { etiquetaEstadoTema, plural, tonoEstadoTema } from '../formatters.js'
+import { animate, DURATION, EASE, stagger, useAnimeScope, useEntrance } from '../motion.js'
 import Spinner from './Spinner.jsx'
 import CursoSelect, { etiquetaCurso, useCursoFiltro } from './CursoSelect.jsx'
 import StatTile from './StatTile.jsx'
@@ -128,6 +129,9 @@ function DetalleJuego({ pin, sesion, onSesionExpirada, onVolver }) {
   const [error, setError] = useState('')
   const [exportando, setExportando] = useState(false)
   const [errorExport, setErrorExport] = useState('')
+  const detailRef = useRef(null)
+
+  useEntrance(detailRef, { y: 10, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(datos) }, [Boolean(datos), pin])
 
   useEffect(() => {
     let cancelado = false
@@ -195,7 +199,7 @@ function DetalleJuego({ pin, sesion, onSesionExpirada, onVolver }) {
     .join(' · ')
 
   return (
-    <div className="flex flex-col gap-6">
+    <div ref={detailRef} className="flex flex-col gap-6">
       <SubViewHeader
         backLabel="Volver al historial"
         onBack={onVolver}
@@ -325,8 +329,27 @@ function AnalisisPedagogicoPartida({ analisis }) {
 }
 
 function PreguntaStats({ q }) {
+  const listRef = useRef(null)
   const maximo = Math.max(1, ...q.distribucion)
   const distractor = q.distractor_dominante || null
+
+  useAnimeScope(
+    listRef,
+    () => {
+      const root = listRef.current
+      if (!root) return
+      const bars = root.querySelectorAll('[data-dist-bar]')
+      if (bars.length) {
+        animate(bars, {
+          scaleX: [0, 1],
+          delay: stagger(55),
+          duration: DURATION.slow,
+          ease: EASE.expo,
+        })
+      }
+    },
+    [q.index, q.distribucion]
+  )
 
   return (
     <Card bodyClassName="p-5 gap-4">
@@ -357,7 +380,7 @@ function PreguntaStats({ q }) {
         </div>
       </div>
 
-      <ul className="flex flex-col gap-2">
+      <ul ref={listRef} className="flex flex-col gap-2">
         {q.opciones.map((opcion, i) => {
           const correcta = i === q.correcta_index
           const esDistractor = distractor && distractor.opcion_index === i
@@ -381,10 +404,11 @@ function PreguntaStats({ q }) {
               </span>
               <div className="flex-1 h-2 bg-line rounded-full overflow-hidden" aria-hidden="true">
                 <div
+                  data-dist-bar=""
                   className={`h-full rounded-full ${
                     correcta ? 'bg-moss-500' : esDistractor ? 'bg-clay-500' : 'bg-ink-faint'
                   }`}
-                  style={{ width: `${(cuenta / maximo) * 100}%` }}
+                  style={{ width: `${(cuenta / maximo) * 100}%`, transformOrigin: 'left' }}
                 />
               </div>
               <span className="w-8 text-right tnum text-ink">{cuenta}</span>
