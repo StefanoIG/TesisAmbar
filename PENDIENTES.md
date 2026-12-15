@@ -1,85 +1,94 @@
 # Pendientes y problemas conocidos
 
-Estado al 2026-12-14, rama `integracion-codex`. Complementa a `ESTADO_ACTUAL.md` (qué hay y el contrato de la API); este documento lista **qué falta** y **qué está mal o es frágil**, ordenado por prioridad.
+Estado al **2026-12-15**, rama `main`. Complementa a `ESTADO_ACTUAL.md` (qué hay y contrato de API); este documento concentra **qué falta verificar**, **qué limitaciones arquitectónicas deben documentarse** y **qué deuda técnica permanece abierta**, ordenado por prioridad.
 
-Verificado hoy: 176 tests de backend en verde, `npm run build` sin errores, pruebas de humo HTTP + WebSocket de punta a punta contra una copia de `students.db`.
+**Verificado hoy**: 238 tests de backend (+ 136 subtests) en verde sobre SQLite en memoria y `npm run build` de producción sin errores.
 
 ---
 
-## 1. Bloqueantes antes de mostrar o entregar
+## 1. Prioritarios antes de mostrar o entregar
 
-| # | Problema | Impacto | Qué hacer |
+| # | Pendiente | Impacto | Acción recomendada |
 |---|---|---|---|
-| 1.1 | **Nada está commiteado.** Hay ~64 archivos modificados o nuevos sin commit sobre `ef8390b`. | Un borrado accidental o un fallo del disco pierde todo el trabajo. | Revisar el diff y commitear por unidades (backend juego, cuentas, cursos, integraciones, frontend, rediseño). |
-| 1.2 | **La interfaz no se recorrió en un navegador.** Solo se capturaron la portada, el chat y la pantalla del jugador. Las pantallas con sesión (docente, admin, estudiante) se verificaron por API, no visualmente. | Puede haber errores de interfaz que la API no muestra. | Recorrer cada rol: crear curso, cargar estudiantes, crear cuestionario, jugar una partida con 2 o 3 dispositivos, revisar historial y exportación. |
-| 1.3 | **Sin revisión de código independiente.** El código lo escribieron varios agentes en secuencia. | Riesgo de inconsistencias entre módulos que los tests no cubren. | Hacer una revisión completa del diff antes del commit final. |
-| 1.4 | **Admin con credenciales por defecto** (`admin` / `changeme123`, `auth.py:149`). | Cualquiera que conozca el repo entra como admin. | Definir `ADMIN_SEED_USERNAME` y `ADMIN_SEED_PASSWORD` en `.env` antes de cualquier demo pública. |
+| 1.1 | **Recorrido manual E2E en navegador por cada rol.** Las funciones recientes (períodos, cursos con restauración, estudio de cuestionarios, consola de juego en vivo, asistente multi-rol y editor de prompt) se validaron por tests de API y build, no con recorrido visual completo en navegador. | Pueden quedar detalles visuales, de foco/teclado o de flujo en vivo que la API no detecta. | Recorrer los tres roles en navegador: admin (períodos, docentes, prompt LLM, integraciones), docente (curso, carga de estudiantes, cuestionario, partida en vivo con 2-3 dispositivos, historial/exportación, reset de contraseña) y estudiante (registro/cambio de clave, juego, progreso con gráfico, asistente). |
+| 1.2 | **Credenciales admin por defecto** (`admin` / `changeme123` en `auth.py`). | Cualquier persona que conozca el repositorio puede ingresar como administrador. | Definir `ADMIN_SEED_USERNAME` y `ADMIN_SEED_PASSWORD` en `.env` (o cambiar la contraseña del admin) antes de cualquier demo o entrega. |
+| 1.3 | **Evaluación con proveedor LLM real (si se presenta con IA activa).** La IA viene apagada por defecto (`AI_ENABLED=false`) y opera sobre el motor determinista de reglas. | Si en la defensa se activa un proveedor externo o Ollama, conviene haber medido latencia, formato de respuesta y efecto del prompt personalizado. | Hacer una prueba controlada con el proveedor elegido (Ollama / OpenAI / Anthropic / Gemini) y ajustar `ai_system_prompt` si hace falta. |
+
+---
 
 ## 2. Limitaciones de arquitectura (documentarlas en la tesis)
 
-- **El juego en vivo vive en la memoria de un solo proceso** (`# ponytail:` en `main.py`).
-  - Si el servidor se reinicia a mitad de partida, la partida se pierde, porque las respuestas se guardan al terminar.
-  - No funciona con varios workers ni instancias. Escalarlo requiere Redis (pub/sub) o similar.
-- **Las credenciales de la carga masiva viven en memoria** (`estudiantes_carga.py`). Un reinicio dentro de los 30 minutos pierde la descarga pendiente; la única salida es volver a hacer la carga.
-- **Procesamiento síncrono al cerrar la partida.** Los intentos de todos los estudiantes se crean al terminar. Con la IA activada y muchos estudiantes, puede frenar el servidor unos segundos.
-- **La carga masiva de estudiantes es lenta por diseño.** El hash PBKDF2 de 200 000 iteraciones tarda ~0,1 s por cuenta, así que 500 filas tardan entre 30 y 60 s. Corre en un hilo aparte y no bloquea el juego.
-- **No se probó con PostgreSQL.** Toda la verificación fue con SQLite. Las migraciones están escritas para ambos motores, pero solo se ejecutaron en SQLite.
-- **Las integraciones (Kahoot, Quizizz, Classcraft) son interfaces preparadas, no integraciones reales.**
-  - Reciben webhooks con un formato propio.
-  - La Kahoot Results API real exige plan Enterprise y funciona al revés: el sistema consulta los resultados con OAuth2.
-  - Están apagadas por defecto y la interfaz lo dice. Presentarlas así en la defensa, no como funcionales.
+- **Estado del juego en vivo en memoria de un solo proceso** (`main.py`):
+  - Si el servidor se reinicia a mitad de una partida, la sala activa se pierde porque las respuestas se persisten al terminar.
+  - No soporta múltiples workers ni instancias horizontales; escalarlo requiere un broker compartido como Redis (pub/sub).
+- **Credenciales de la carga masiva de estudiantes en memoria** (`estudiantes_carga.py`):
+  - Un reinicio del servidor dentro de la ventana de 30 minutos invalida el enlace de descarga única; la recuperación consiste en restablecer contraseñas o repetir la carga.
+- **Rate limiter en memoria de un solo proceso** (`InMemoryRateLimiter` en `main.py`):
+  - Protege login, registro, consultas de PIN, chat y asistente en despliegues de un proceso, pero no comparte contadores entre múltiples workers.
+- **Procesamiento síncrono al cerrar una partida**:
+  - Los intentos de todos los estudiantes identificados se registran y analizan al finalizar la partida. Con un LLM externo activo y un grupo grande, el cierre puede tardar varios segundos.
+- **Hash PBKDF2 en la carga masiva de estudiantes**:
+  - 200 000 iteraciones tardan ~0,1 s por cuenta; 500 cuentas nuevas pueden tomar entre 30 y 60 s (corre en hilo separado para no bloquear el loop principal).
+- **Verificación ejecutada solo sobre SQLite**:
+  - Las migraciones y modelos están escritos para SQLite y PostgreSQL, pero la batería de 238 tests y las pruebas de humo se ejecutaron únicamente contra SQLite.
+- **Integraciones externas (Kahoot, Quizizz, Classcraft) como interfaces receptoras preparadas**:
+  - Están apagadas por defecto y requieren un servicio intermedio que obtenga resultados y los reenvíe con `X-Role-Token`.
+  - La API real de resultados de Kahoot requiere plan Enterprise y consulta OAuth2 (no ofrece webhook nativo). Presentarlas con ese alcance en la defensa.
 
-## 3. Seguridad
+---
 
-- **Sin límite de intentos** en `/auth/login` ni en `/auth/registro`. Se puede probar contraseñas por fuerza bruta o crear cuentas masivamente.
-- **Sin recuperación de contraseña.** Si un estudiante olvida la suya, no hay flujo para restablecerla, ni siquiera desde el admin o el docente.
-- **Tokens de sesión en `localStorage`.** Es aceptable para un prototipo, pero queda expuesto ante un XSS. La alternativa es usar cookies `HttpOnly`.
-- **La revocación de tokens de integración es definitiva** (decisión tomada). Para volver a integrar hay que crear un token nuevo.
+## 3. Seguridad (consideraciones de prototipo vs. producción)
 
-## 4. Funcionalidad que falta
+- **Tokens de sesión en `localStorage`**: adecuado para un prototipo académico, pero vulnerable ante un eventual XSS. En un entorno productivo convendría migrar a cookies `HttpOnly` + `SameSite` + CSRF.
+- **Revocación definitiva de tokens de integración** (decisión de diseño): un token revocado no puede reactivarse; debe emitirse uno nuevo.
+- **Sin correo de autorrecuperación**: el restablecimiento de contraseñas de estudiantes existe desde docente/admin (`POST /docente/estudiantes/{student_id}/reset-password`), pero no hay envío de correo electrónico autoservicio.
 
-### Juego en vivo
-- Los tipos de pregunta son solo de opción múltiple (2 a 4 opciones). No hay verdadero/falso dedicado, respuesta múltiple ni respuesta abierta.
-- No hay imágenes en las preguntas.
-- El puntaje es fijo: 100 por acierto, sin bonificación por velocidad.
-- Si el docente termina antes, el puntaje se calcula sobre las preguntas que se llegaron a abrir, no sobre el total del cuestionario.
-- Un invitado que pierde su `jugador_token` no puede volver a usar su apodo en esa partida. Los estudiantes con cuenta sí recuperan su lugar.
-- Las 5 partidas creadas antes de la migración no aparecen en el historial, porque no tienen guardadas sus preguntas.
+---
 
-### Cursos y estudiantes
-- La gestión es individual: no se puede editar un estudiante (nombre, correo) desde la interfaz, ni mover estudiantes entre cursos de una sola vez.
-- Los cuestionarios no se asocian a un curso; son del docente y se reutilizan entre cursos.
+## 4. Alcance funcional no implementado (mejoras futuras)
 
-### Progreso y analíticas
-- `/estudiante/estadisticas` no expone el campo `origen`, así que la interfaz no distingue los intentos que vienen de un juego en vivo, de la carga masiva o de una integración.
-- No hay gráficos de evolución en el panel docente ni en el progreso del estudiante; solo tablas e indicadores.
-- La IA está apagada por defecto (`AI_ENABLED=false`) y se usan reglas. No se evaluó la calidad de las respuestas con un proveedor real.
+### Juego en vivo y cuestionarios
+- Solo preguntas de opción múltiple (2 a 4 opciones); sin verdadero/falso dedicado, respuesta múltiple ni pregunta abierta.
+- Sin carga de imágenes en enunciados u opciones.
+- Puntaje fijo por acierto (sin bonificación por velocidad).
+- Si el host termina antes, el puntaje se calcula sobre las preguntas que se llegaron a abrir.
+- Un invitado que pierde su `jugador_token` no puede reutilizar su apodo en la misma partida (los estudiantes con cuenta sí recuperan su lugar).
+- Partidas muy antiguas anteriores a la migración de snapshots no aparecen en el historial.
 
-## 5. Deuda técnica
+### Cursos y gestión académica
+- No hay edición de datos de estudiante (nombre, correo) desde la interfaz ni traslado masivo de estudiantes entre cursos.
+- Los cuestionarios pertenecen al docente y se reutilizan entre cursos (no están atados a un curso fijo).
 
-- **`datetime.utcnow()` está obsoleto en Python 3.12+.** Hay unas 45 ocurrencias (`main.py`, `models.py`, `auth.py`, etc.) que generan cientos de advertencias en los tests. Hay que reemplazarlas por `datetime.now(timezone.utc)`.
-- **Quedan restos en la base de datos.** Las columnas del mecanismo `device_key` siguen existiendo sin uso. No se borraron para no perder datos.
-- **Hay un build viejo commiteado en la raíz del repo** (`index.html` y `assets/`). Es anterior a `frontend/dist`, confunde y conviene eliminarlo.
-- **Las rutas eliminadas responden 405 en vez de 404** cuando se las llama con POST, porque la ruta comodín del frontend captura esas URLs. Es menor.
-- **El frontend no tiene tests.** Solo el backend tiene pruebas automáticas; sería bueno sumar Vitest + Testing Library para los flujos clave.
-- **No hay CI.** Los tests no corren automáticamente con cada cambio.
-- **`npm audit`:** 1 vulnerabilidad moderada en `esbuild` (solo afecta al servidor de desarrollo, no a producción). Corregirla requiere actualizar Vite a una versión mayor.
-- **`anthropic==0.51.0` y `openai==1.79.0` están fijados en versiones viejas.** Hay que revisarlos antes de activar la IA.
+---
 
-## 6. Documentación
+## 5. Deuda técnica opcional
 
-- `README.md`, `RESUMEN_EJECUTIVO.md`, `PROPUESTA_ACADEMICA_IA.md` y `OPCIONES_SIN_IA.md` pueden tener descripciones de las integraciones y del flujo de estudiantes anteriores al modelo actual (cuentas, cursos, juego propio). Hay que revisarlos y alinearlos con `ESTADO_ACTUAL.md`.
-- Para la tesis falta documentar:
-  - el diagrama de arquitectura;
-  - el modelo de datos (tablas nuevas: cursos, matrículas, cuestionarios, participaciones);
-  - el flujo del juego en vivo con WebSockets;
-  - las limitaciones de la sección 2.
+- **`datetime.utcnow()` obsoleto en Python 3.12+**: genera advertencias de deprecación en `main.py`, `models.py`, `auth.py`, `periodos.py` y módulos auxiliares. Conviene migrar gradualmente a `datetime.now(timezone.utc)`.
+- **Columna legacy sin uso**: `student_profiles.device_key_hash` sigue en la tabla por compatibilidad hacia atrás.
+- **Rutas eliminadas con POST responden 405 en vez de 404** porque la ruta comodín del SPA captura rutas no coincidentes (impacto menor).
+- **Sin tests automatizados de frontend**: solo el backend cuenta con suite automatizada (238 tests). Sumar Vitest + Testing Library cubriría regresiones de UI.
+- **Sin pipeline de CI**: los tests y el build se ejecutan manualmente.
+- **`npm audit` en `frontend/`**: vulnerabilidad moderada en `esbuild` (afecta únicamente al servidor de desarrollo de Vite, no al bundle de producción; resolverla implica subir Vite a versión mayor).
+- **Versiones fijadas de SDKs opcionales**: revisar `anthropic==0.51.0` y `openai==1.79.0` si se habilitan proveedores cloud.
+- **Documentación de tesis y guías secundarias**:
+  - Revisar `PROPUESTA_ACADEMICA_IA.md` y `OPCIONES_SIN_IA.md` si se citan junto con la memoria de titulación.
+  - Preparar para el documento de tesis: diagrama de arquitectura, diagrama entidad-relación (18 tablas), flujo WebSocket del juego en vivo y sección de limitaciones (sección 2).
 
-## 7. Orden sugerido
+---
 
-1. Recorrer la interfaz en el navegador y corregir lo que aparezca (1.2).
-2. Revisar el código y hacer los commits (1.1 y 1.3).
-3. Cambiar las credenciales del admin (1.4).
-4. Agregar límite de intentos en login y registro, y una forma de restablecer contraseñas desde el docente o el admin (sección 3).
-5. Exponer `origen` en las estadísticas y agregar gráficos de progreso (sección 4).
-6. Reemplazar `utcnow()`, borrar el build viejo de la raíz y alinear la documentación (secciones 5 y 6).
+## 6. Resueltos recientemente (referencia)
+
+- Commits organizados por unidad de trabajo sobre `main` (incluyendo períodos, asistente multi-rol, prompt editable y rediseño de estudios de UI).
+- Rate limiting en memoria sobre login, registro, consulta de PIN, chat y asistente (`InMemoryRateLimiter`).
+- Restablecimiento de contraseñas de estudiantes desde docente/admin (`POST /docente/estudiantes/{student_id}/reset-password`).
+- Exposición de `origen` en `/estudiante/estadisticas` y visualización con `GraficoEvolucion` en `ProgresoPanel.jsx`.
+- Eliminación del build legacy en la raíz del repositorio (`index.html` y `assets/`).
+
+---
+
+## 7. Orden sugerido para cerrar entrega
+
+1. Ejecutar el recorrido manual E2E en navegador por los tres roles (1.1) y corregir cualquier detalle visual o de interacción.
+2. Cambiar las credenciales por defecto del administrador antes de la demostración (1.2).
+3. Si se mostrará el modo con LLM, validar una prueba controlada con el proveedor elegido (1.3).
+4. Completar los diagramas de arquitectura, BD y limitaciones para la memoria de tesis (sección 2 y 5).

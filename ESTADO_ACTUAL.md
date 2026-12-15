@@ -1,167 +1,175 @@
-# Estado actual del proyecto (rama `integracion-codex`)
+# Estado actual del proyecto (rama `main`)
 
-Bitácora de trabajo para retomar desde otra PC (no es documentación de la tesis).
+Bitácora técnica de referencia rápida (actualizada al 2026-12-15). Resume la arquitectura, el contrato real de la API, las tablas y las pantallas del prototipo. Para pendientes y limitaciones conocidas ver `PENDIENTES.md`.
 
-## Qué hay
+## Resumen ejecutivo del sistema
 
-- Backend FastAPI (`main.py`, `models.py`, `schemas.py`, `auth.py`, `cuestionarios.py`, `cursos.py`, `estudiantes_carga.py`,
-  `integraciones.py`, `analytics.py`, `ai_engine.py`).
-- Frontend React + Vite + Tailwind en `frontend/` (el backend sirve `frontend/dist` si existe; JSON informativo en `GET /api/info`).
-- Roles: `estudiante` (registro público), `docente` y `admin` (el admin crea docentes).
-- Cuestionarios del docente + juego en vivo propio (PIN, WebSockets) + historial/exportación.
-- Cursos con código de inscripción, matrícula de estudiantes (por código o por carga masiva de Excel) y partidas por curso.
-- Integraciones con Kahoot/Quizizz/Classcraft: **restauradas pero apagadas por defecto** y controladas por el admin (ver abajo).
-  Se conserva la carga masiva de resultados desde Excel/CSV.
-- El mecanismo de device key / `X-Device-Key` fue eliminado: el estudiante se identifica por su sesión.
+- **Backend**: FastAPI + SQLAlchemy (`main.py`, `database.py`, `models.py`, `schemas.py`, `auth.py`, `periodos.py`, `cursos.py`, `cuestionarios.py`, `estudiantes_carga.py`, `integraciones.py`, `analytics.py`, `ai_engine.py`).
+- **Frontend**: SPA en React + Vite + Tailwind en `frontend/` (el backend sirve `frontend/dist` cuando existe; información pública básica en `GET /api/info`).
+- **Roles y seguridad**: `estudiante` (registro público o alta por Excel), `docente` y `admin` (el admin crea/gestiona docentes). Rate limiting en memoria (`InMemoryRateLimiter`, controlado por `RATE_LIMIT_ENABLED`), CORS con orígenes explícitos (`CORS_ORIGINS`, sin `*` ni `null`), restablecimiento de contraseñas desde docente/admin y cambio forzado de clave temporal. El mecanismo antiguo de `X-Device-Key` fue eliminado.
+- **Capacidades principales**:
+  - Gestión de **períodos académicos** y **cursos** (código de inscripción, archivado/restauración, matrícula individual y carga masiva de estudiantes desde Excel/CSV con validación de cédula ecuatoriana).
+  - **Estudio de cuestionarios** del docente y **juego en vivo** propio (PIN, WebSockets, consola de lanzamiento y persistencia automática al cerrar la partida).
+  - **Motor determinista de diagnóstico pedagógico** (`analytics.py` / `ai_engine.py`): dominio por tema, análisis detallado de errores, perfil de velocidad, plan de estudio priorizado, evaluación de riesgo y grupos de refuerzo.
+  - **Asistente contextual multi-rol** (`AsistenteDrawer.jsx`, `POST /asistente/mensaje`, `DELETE /asistente/historial`) con memoria conversacional por usuario, contexto por pantalla/curso y **prompt base del sistema editable** por el admin.
+  - **Carga masiva de resultados** (Excel/CSV) e **integraciones externas** (Kahoot/Quizizz/Classcraft) como interfaces receptoras preparadas, apagadas por defecto y controladas por el admin.
+- **Verificación actual**: 238 tests de backend (+ 136 subtests) en verde sobre SQLite en memoria y `npm run build` de producción en verde.
+
+---
 
 ## Contrato del backend
 
-### Sesión y roles
-- Token de sesión: `POST /auth/login` o `POST /auth/registro` → `{token, role, username, nombre?, student_id?, debe_cambiar_password}`
-  (`nombre`/`student_id` solo para estudiantes; `debe_cambiar_password` es `true` para cuentas creadas por carga masiva hasta que cambien la clave).
-  `GET /auth/me` también devuelve `debe_cambiar_password`. Se envía como `Authorization: Bearer <token>`. TTL 12 h.
-- `POST /auth/registro` (público) `{nombre, usuario, password, codigo_curso?}`: usuario 3-30 `[a-z0-9._-]` (sin distinguir mayúsculas; se guarda en
-  minúscula), password ≥ 6, nombre obligatorio. 422 con mensaje en español; 409 si el usuario ya existe (también contra docentes/admin).
-  Crea la cuenta + `StudentProfile` con `student_id = "est-<usuario>"` y deja la sesión iniciada. Con `codigo_curso` (sin distinguir
-  mayúsculas) también lo matricula; un código inexistente o de un curso archivado da 422 y **no** se crea la cuenta.
-- `GET /auth/me` (cualquier rol), `POST /auth/logout`.
-- `POST /auth/cambiar-password` (cualquier rol) `{password_actual, password_nueva}`: nueva ≥ 6 y distinta de la actual (422), actual incorrecta (400);
-  apaga `debe_cambiar_password`. Mientras la bandera esté en `true`, `require_estudiante` (y el historial/estadísticas y el WS de partidas)
-  responden `403 {"detail": "Debes cambiar tu contraseña temporal"}`; solo `/auth/cambiar-password`, `/auth/me` y `/auth/logout` funcionan.
-- 401 sin sesión válida; 403 si el rol no corresponde (`require_docente` = docente|admin, `require_admin`, `require_estudiante`).
+### Sesión, roles y protección contra abuso
+- **Rate limiting** (`InMemoryRateLimiter` en `main.py`, ventana deslizante por IP, deshabilitado automáticamente bajo `TESTING`/`PYTEST_CURRENT_TEST` salvo que `RATE_LIMIT_ENABLED` lo fuerce):
+  - `POST /auth/login`: 15 req / 60 s.
+  - `POST /auth/registro`: 10 req / 60 s.
+  - `GET /juegos/{pin}`: 60 req / 60 s.
+  - `POST /chatbot/mensaje`: 30 req / 60 s.
+  - `POST /asistente/mensaje`: 30 req / 60 s.
+  - Al exceder el límite responde `429` con cabecera `Retry-After`.
+- **Token de sesión**: `POST /auth/login` o `POST /auth/registro` → `{token, role, username, nombre?, student_id?, debe_cambiar_password}`. Se envía como `Authorization: Bearer <token>`. TTL: 12 h.
+- **`POST /auth/registro`** (público): `{nombre, usuario, password, codigo_curso?}`. Usuario 3-30 `[a-z0-9._-]` (guardado en minúscula), password ≥ 6, nombre obligatorio. 422 con mensaje en español; 409 si el usuario ya existe (incluyendo docentes/admin). Crea cuenta + `StudentProfile` con `student_id = "est-<usuario>"` e inicia sesión. Si incluye `codigo_curso` (sin distinguir mayúsculas) matricula en la misma operación; un código inexistente o de un curso archivado responde 422 y no crea la cuenta.
+- **`GET /auth/me`** (cualquier rol), **`POST /auth/logout`**.
+- **`POST /auth/cambiar-password`** (cualquier rol): `{password_actual, password_nueva}` (nueva ≥ 6 y distinta de la actual → 422; actual incorrecta → 400); apaga `debe_cambiar_password`. Mientras la bandera esté en `true`, las rutas de estudiante, estadísticas/historial, asistente y WebSocket de partidas responden `403 {"detail": "Debes cambiar tu contraseña temporal"}`; solo `/auth/cambiar-password`, `/auth/me` y `/auth/logout` quedan habilitadas.
+- **RBAC**: `401` sin sesión válida; `403` si el rol no corresponde (`require_docente` = docente o admin, `require_admin`, `require_estudiante`, `require_sesion`).
 
-### Estudiante (solo rol estudiante; el student_id sale de la sesión, se ignora el del body/query)
-- `POST /estudiante/inicio` → perfil. `POST /estudiante/intento` (y `POST /chatbot`, legacy) body `{puntaje, tiempo_respuesta?, errores?, tema?, materia?}` → feedback.
-- `POST /chatbot/mensaje` `{mensaje}` → `{student_id, respuesta, fuente, historial_usado, contexto}`.
-- `GET /estudiante/historial`, `GET /estudiante/estadisticas`: estudiante ve lo suyo; docente/admin deben mandar `?student_id=` (422 si falta, 404 si no existe).
+### Estudiante
+- El `student_id` se obtiene siempre de la sesión del estudiante (se ignora cualquier valor en body/query).
+- `POST /estudiante/inicio` → perfil del estudiante.
+- `POST /estudiante/intento` (y `POST /chatbot`, ruta legacy oculta en OpenAPI): `{puntaje, tiempo_respuesta?, errores?, tema?, materia?}` → feedback adaptativo y diagnóstico.
+- `POST /chatbot/mensaje` `{mensaje}` → `{student_id, respuesta, fuente, historial_usado, contexto}` (chat estudiantil tradicional).
+- `GET /estudiante/historial` y `GET /estudiante/estadisticas`: el estudiante consulta sus propios datos; docente/admin envían `?student_id=` (422 si falta, 404 si no existe, 403 si el docente consulta un estudiante fuera de sus cursos). `ultimos_intentos` incluye `origen` (`juego_en_vivo`, `carga_masiva`, `kahoot`, etc.) y la respuesta incluye el objeto completo `diagnostico`.
+- `POST /estudiante/cursos/unirse {codigo}` → `{curso:{id,nombre,paralelo,periodo,docente}, ya_matriculado}` (idempotente; 404 inexistente, 409 curso archivado).
+- `GET /estudiante/cursos` → `[{id, nombre, paralelo, periodo, activo, docente, fecha_matricula}]`.
 
-### Docente / admin
-- `GET /docente/estudiantes[?curso_id=]` → `[{student_id, nombre, usuario, cedula, correo, intentos, promedio}]` (estudiantes registrados;
-  con `curso_id` solo los matriculados; curso ajeno = 403).
-- `GET /docente/resumen-curso[?curso_id=]`, `GET /docente/alertas[?curso_id=]` (con `curso_id` se acotan a los matriculados; combinable con `student_ids`).
-- `POST /docente/carga-masiva[?curso_id=]` (multipart `archivo`, .xlsx/.csv; reemplaza `/integraciones/carga-manual/upload`) y
-  `GET /docente/carga-masiva/plantilla` (descarga el .xlsx). Con `curso_id`, las filas de estudiantes no matriculados en ese curso se reportan como error.
-- Cursos (docente ve los suyos; admin todos; curso ajeno = 403, inexistente = 404). Curso → `{id, nombre, paralelo, periodo, codigo_inscripcion,
-  activo, docente_id, docente, estudiantes, creado_en}`. Código: 6 caracteres mayúsculas/dígitos sin `0 O 1 I`.
-  - `GET /docente/cursos[?incluir_archivados=true]`, `POST /docente/cursos` (201) `{nombre, paralelo?, periodo?, docente_id? (solo admin)}`,
-    `GET|PUT /docente/cursos/{id}` (PUT parcial; `docente_id` solo admin y debe ser docente/admin activo, si no 422), `DELETE` = archivar (`activo=false`).
-  - `POST /docente/cursos/{id}/regenerar-codigo`, `GET /docente/cursos/{id}/estudiantes` (`[{student_id, nombre, usuario, cedula, correo, intentos, promedio, fecha_matricula}]`),
-    `DELETE /docente/cursos/{id}/estudiantes/{student_id}` (solo quita la matrícula).
-  - Carga de estudiantes: `GET /docente/cursos/{id}/estudiantes/plantilla` (.xlsx) y `POST /docente/cursos/{id}/estudiantes/carga` (multipart `archivo`, .xlsx o .csv,
-    máx. 500 filas / 2 MB; curso archivado = 409). Columnas `cedula, nombres, apellidos, correo, usuario` (ver README). Respuesta
-    `{total_filas, creados, matriculados_existentes, ya_matriculados, errores:[{fila, cedula, motivo}], credenciales_id|null}` (`fila` = número de fila del archivo;
-    la 1 es el encabezado). Reglas: cédula ecuatoriana válida (10 dígitos, provincia 01-24 o 30, 3.er dígito < 6, módulo 10; si llegó como número de 9 dígitos se restaura el 0);
-    cédula repetida en el archivo = error en la repetida; cédula de un estudiante existente = solo se matricula (de otra cuenta que no es estudiante = error);
-    `usuario` opcional (`[a-z0-9._-]` 3-30, inválido = error; ocupado o vacío = se genera inicial+apellido sin tildes con sufijo numérico). Éxito parcial: las filas válidas se
-    confirman en UNA transacción. Cuentas nuevas: contraseña temporal de 8 caracteres legibles y `debe_cambiar_password = true`.
-  - `GET /docente/cargas-estudiantes/{credenciales_id}/credenciales` → .xlsx (cedula, nombres, apellidos, usuario, contraseña temporal, curso). **Una sola descarga**, solo el docente
-    que hizo la carga, vencen a los 30 min; después 404. Se guardan en memoria del proceso (`# ponytail:` en `estudiantes_carga.py`).
-- Estudiante: `POST /estudiante/cursos/unirse {codigo}` → `{curso:{id,nombre,paralelo,periodo,docente}, ya_matriculado}` (idempotente; 404 código inexistente, 409 curso archivado);
-  `GET /estudiante/cursos` → `[{id, nombre, paralelo, periodo, activo, docente, fecha_matricula}]`.
-- Cuestionarios: `GET /docente/cuestionarios` (propios + ejemplos; admin todos), `POST` (201), `GET/PUT/DELETE /docente/cuestionarios/{id}`,
-  `POST /docente/cuestionarios/{id}/duplicar` (201, título "Copia de …"). Payload `{titulo, descripcion?, materia?, preguntas:[{enunciado, opciones(2-4), correcta_index, tema?}]}`;
-  PUT reemplaza la lista completa. Errores 422 con `detail` (string) en español. El de ejemplo (`es_ejemplo`) es de solo lectura (403 en PUT/DELETE, incluso admin);
-  solo el autor o un admin modifican/borran; ver un cuestionario ajeno → 403. Se siembra al arrancar (idempotente).
-- Historial de partidas (docente ve las suyas, admin todas; ajena = 404):
-  `GET /docente/juegos[?curso_id=]` → `[{pin, titulo, creado_en, terminado_en, estado, participantes, invitados, promedio_aciertos_pct, curso}]` (nuevas primero;
-  `curso` = `{id, nombre, paralelo}` o `null`);
-  `GET /docente/juegos/{pin}` → `{juego (incluye curso), ranking:[{posicion, apodo, nombre, usuario, es_invitado, puntaje, aciertos, total}], preguntas:[{index, enunciado, opciones, correcta_index, distribucion, pct_aciertos}]}`;
-  `GET /docente/juegos/{pin}/exportar` → `.xlsx` (hojas Ranking y Preguntas, `Content-Disposition: attachment`).
-- Admin: `/admin/docentes` (lista solo docentes/admin), `/admin/config/llm`, `/admin/palabras-prohibidas`.
+### Asistente contextual multi-rol
+- **`POST /asistente/mensaje`** (cualquier rol autenticado; bloqueado con 403 si estudiante tiene `debe_cambiar_password`):
+  - Body: `{mensaje, curso_id?, seccion_actual?}`.
+  - Respuesta: `{respuesta, fuente, rol, historial_usado, contexto, prompt_personalizado}`.
+  - Construye contexto en vivo según el rol antes de persistir el turno:
+    - **Estudiante**: perfil, intentos recientes, cursos inscritos, diagnóstico pedagógico completo (`plan_estudio`, `dominio_temas`, `errores_detallados`, `perfil_velocidad`) y pantalla actual.
+    - **Docente**: cursos activos (con filtro opcional `curso_id` validado por RBAC: 403 ajeno, 404 inexistente), diagnósticos del curso, alertas, grupos de refuerzo, cuestionarios, partidas y pantalla actual.
+    - **Admin**: estado global de períodos, cursos, docentes, estudiantes, alertas globales, integraciones, moderación, estado del motor IA/prompt y pantalla actual.
+  - Usa memoria conversacional (últimos 8 mensajes en `agent_messages`) separada por clave de usuario (`student_id` para estudiantes, `staff_{user_id}` para docentes/admin).
+- **`DELETE /asistente/historial`**: elimina el historial conversacional del usuario autenticado (`{detail, eliminados}`).
 
-### Integraciones (admin, apagadas por defecto)
-- Bandera por plataforma en `AppConfig` (`integracion_kahoot_habilitada`, `integracion_quizizz_habilitada`, `integracion_classcraft_habilitada`; ausente = apagada).
-- `GET /admin/integraciones` → `[{plataforma, nombre, habilitada, requiere_plan_pago: true, nota, endpoint, formato_payload}]`;
-  `PUT /admin/integraciones/{plataforma} {habilitada}` (404 si no existe).
-- Tokens: `POST /admin/integraciones/tokens {label, ttl_horas}` (devuelve el token una sola vez), `GET` (sin valores), `PATCH /admin/integraciones/tokens/{id} {revocado}`.
-  Los webhooks usan el header `X-Role-Token: <token>`.
-- Webhooks: `POST /integraciones/kahoot/webhook`, `/integraciones/quizizz/webhook`, `/integraciones/classcraft/resultado`. Orden de chequeo: plataforma deshabilitada →
-  `403 {"detail": "La integración con Kahoot está deshabilitada"}` (antes del token) → token (401) → payload (422). El estudiante se identifica con `usuario` o `cedula`
-  (al menos uno; desconocido o no estudiante = 422). Kahoot/Quizizz: `{usuario|cedula, score 0-100, materia?, tema?, time_spent?, errors?, event_id?}` (+ `correct_answers`/`incorrect_answers` o `quiz_id`);
-  Classcraft: `{usuario|cedula, score, topic, event_id?}`. Crean el intento por el pipeline común con `origen = "kahoot"|"quizizz"|"classcraft"`; con `event_id` son idempotentes
-  (`external_event_id = "<plataforma>:<event_id>"`; mismo id con otros datos = 409). Respuesta: feedback + `{plataforma, origen, student_id, usuario}`.
-- Honestidad: la API de resultados de Kahoot requiere un plan Enterprise de pago y funciona consultando con OAuth2 (no hay webhook propio); para Quizizz/Classcraft el acceso a su API
-  depende del plan y no está verificado aquí. Estas rutas son una **interfaz receptora preparada**: un servicio intermedio debe obtener los resultados y reenviarlos con el token.
-  El viejo `INTEGRACION_PLATAFORMAS.py` (guía con afirmaciones desactualizadas) no se restauró: su contenido útil quedó en `GET /admin/integraciones`.
+### Períodos académicos (`periodos.py`)
+- Se siembra automáticamente un período vigente inicial (`YYYY-1` o `YYYY-2`) al arrancar si la tabla está vacía, vinculando cursos heredados cuyo texto `periodo` coincida (`seed_periodo_inicial`).
+- `GET /periodos[?incluir_cerrados=false]` (docente/admin) → `{vigente, periodos:[{id, nombre, fecha_inicio, fecha_fin, es_vigente, activo, cursos, creado_en}]}`.
+- `GET /admin/periodos[?incluir_cerrados=true]` (admin).
+- `POST /admin/periodos` (201, admin): `{nombre, fecha_inicio?, fecha_fin?, marcar_vigente?}` (fechas `YYYY-MM-DD`, fin ≥ inicio, nombre único sin distinguir mayúsculas → 409).
+- `PUT /admin/periodos/{periodo_id}` (admin): actualiza nombre/fechas/vigencia y sincroniza el texto `periodo` de los cursos vinculados.
+- `POST /admin/periodos/{periodo_id}/vigente` (admin): marca como vigente y activo (apaga vigencia en el resto).
+- `POST /admin/periodos/{periodo_id}/cerrar` y `POST /admin/periodos/{periodo_id}/reabrir` (admin).
+
+### Docente y administración
+- **Estudiantes y analítica**:
+  - `GET /docente/estudiantes[?curso_id=]` → lista de estudiantes registrados (docente solo ve matriculados en sus cursos; admin ve todos; curso ajeno = 403).
+  - `POST /docente/estudiantes/{student_id}/reset-password` → genera contraseña temporal de 8 caracteres, activa `debe_cambiar_password = true` y revoca sesiones activas del estudiante (`{student_id, usuario, password_temporal, debe_cambiar_password}`). Solo admin o docente dueño de un curso donde el estudiante esté matriculado (403 ajeno, 404 inexistente).
+  - `GET /docente/resumen-curso[?curso_id=&student_ids=]` y `GET /docente/alertas[?curso_id=&student_ids=]`: acotados a los cursos del docente o al curso elegido; incluyen diagnóstico agregado, perfiles de velocidad, grupos de refuerzo y alertas priorizadas.
+- **Carga masiva de resultados**:
+  - `GET /docente/carga-masiva/plantilla` (.xlsx con hojas «Resultados» e «Instrucciones»; columnas `usuario, cedula, materia, tema, puntaje, tiempo_respuesta, errores, fecha`).
+  - `POST /docente/carga-masiva[?curso_id=]` (multipart `archivo`, .xlsx/.csv, máx. 5 MB / 2 000 filas). Con `curso_id`, las filas de estudiantes no matriculados en ese curso se reportan como error.
+- **Cursos**:
+  - Serialización: `{id, nombre, paralelo, periodo, periodo_id, periodo_activo, codigo_inscripcion, activo, docente_id, docente, estudiantes, creado_en}`. Código de 6 caracteres sin `0 O 1 I`.
+  - `GET /docente/cursos[?incluir_archivados=true&periodo_id=]`, `POST /docente/cursos` (201) `{nombre, paralelo?, periodo?, periodo_id?, docente_id? (solo admin)}` (404 período inexistente, 409 período cerrado).
+  - `GET/PUT /docente/cursos/{curso_id}` (PUT parcial), `DELETE /docente/cursos/{curso_id}` (archiva: `activo = false`), `POST /docente/cursos/{curso_id}/restaurar` (reactiva: `activo = true`).
+  - `POST /docente/cursos/{curso_id}/regenerar-codigo`, `GET /docente/cursos/{curso_id}/estudiantes`, `DELETE /docente/cursos/{curso_id}/estudiantes/{student_id}`.
+  - **Carga masiva de estudiantes por curso**:
+    - `GET /docente/cursos/{curso_id}/estudiantes/plantilla` (.xlsx) y `POST /docente/cursos/{curso_id}/estudiantes/carga` (multipart `archivo`, .xlsx/.csv, máx. 500 filas / 2 MB; curso archivado = 409).
+    - Columnas: `cedula, nombres, apellidos, correo, usuario`. Valida cédula ecuatoriana de 10 dígitos (provincia 01-24 o 30, 3.er dígito < 6, módulo 10; restaura cero inicial si llega con 9 dígitos). Éxito parcial en una sola transacción. Cuentas nuevas reciben contraseña temporal y `debe_cambiar_password = true`.
+    - `GET /docente/cargas-estudiantes/{credenciales_id}/credenciales` → `.xlsx` de **una sola descarga**, solo para el docente que ejecutó la carga, expira a los 30 min (en memoria del proceso).
+- **Cuestionarios**:
+  - `GET/POST /docente/cuestionarios`, `GET/PUT/DELETE /docente/cuestionarios/{id}`, `POST /docente/cuestionarios/{id}/duplicar` (201).
+  - Payload `{titulo, descripcion?, materia?, preguntas:[{enunciado, opciones(2-4), correcta_index, tema?}]}` (hasta 50 preguntas). El cuestionario de ejemplo (`es_ejemplo`) es de solo lectura (403 en PUT/DELETE) y se siembra al arrancar.
+- **Historial de partidas**:
+  - `GET /docente/juegos[?curso_id=]`, `GET /docente/juegos/{pin}` (incluye ranking, distribución por pregunta y análisis pedagógico de la partida), `GET /docente/juegos/{pin}/exportar` (`.xlsx` con hojas Ranking y Preguntas).
+- **Administración**:
+  - `GET/POST /admin/docentes`, `PATCH /admin/docentes/{user_id}`.
+  - `GET/PUT /admin/config/llm`: configura proveedor (`openai`, `anthropic`, `gemini`, `local_ollama`), modelo, API key, activación (`AI_ENABLED`) y **`ai_system_prompt`** editable (devuelve también `ai_system_prompt_default` y `ai_system_prompt_efectivo`; enviar cadena vacía restaura el prompt por defecto).
+  - `GET /sistema/ia` (público): expone estado actual del motor (`modo_actual`, proveedor/modelo si aplica y `ai_system_prompt_custom_activo`).
+  - `GET/POST/DELETE /admin/palabras-prohibidas`.
+
+### Integraciones externas (admin, apagadas por defecto)
+- Controladas por banderas en `AppConfig` (`integracion_kahoot_habilitada`, `integracion_quizizz_habilitada`, `integracion_classcraft_habilitada`).
+- `GET /admin/integraciones`, `PUT /admin/integraciones/{plataforma} {habilitada}`.
+- Tokens de servicio: `POST /admin/integraciones/tokens {label, ttl_horas}` (muestra el token una sola vez), `GET /admin/integraciones/tokens`, `PATCH /admin/integraciones/tokens/{id} {revocado}` (la revocación es definitiva; `{"revocado": false}` devuelve 422).
+- Webhooks (`X-Role-Token`): `POST /integraciones/kahoot/webhook`, `POST /integraciones/quizizz/webhook`, `POST /integraciones/classcraft/resultado`. Orden de validación: plataforma habilitada (403) → token válido (401) → payload y estudiante por `usuario`/`cedula` (422). Idempotencia vía `event_id` (`external_event_id = "<plataforma>:<event_id>"`; colisión con datos distintos = 409).
+- **Alcance real**: son interfaces receptoras preparadas. La API real de resultados de Kahoot requiere plan Enterprise y consulta OAuth2 (sin webhook nativo); Quizizz y Classcraft también dependen del plan y requieren un conector intermedio.
 
 ### Juego en vivo
-REST:
-- `POST /juegos` (docente/admin) `{cuestionario_id (obligatorio), tiempo_por_pregunta 5..120 (def. 20), permitir_invitados (def. false), curso_id?}` → `{pin, link}`.
-  Congela una copia de las preguntas en la partida (editar/borrar el cuestionario después no la cambia). 404 si no existe, 403 si no es visible para el docente.
-  `curso_id` debe ser un curso propio (admin: cualquiera; 403/404) y activo (409); con él solo entran estudiantes matriculados.
-- `GET /juegos/{pin}` (público) → `{existe, estado, jugadores_conectados, titulo, permitir_invitados, curso_nombre}`.
+- `POST /juegos` (docente/admin): `{cuestionario_id, tiempo_por_pregunta (5..120, def. 20), permitir_invitados (def. false), curso_id?}` → `{pin, link}`. Congela un snapshot de las preguntas en `game_sessions`; con `curso_id` (propio y activo) restringe el ingreso a matriculados.
+- `GET /juegos/{pin}` (público, con rate limit): `{existe, estado, jugadores_conectados, titulo, permitir_invitados, curso_nombre}`.
+- `WS /ws/juegos/{pin}/host?token=<sesión>`: controla el flujo (`siguiente_pregunta`, `terminar`, eventos en tiempo real; ventana de gracia de 120 s ante caída del host).
+- `WS /ws/juegos/{pin}/jugador`: primer mensaje `{apodo, token?, jugador_token?}`. Con `token` de estudiante identifica la cuenta; sin `token` solo entra si `permitir_invitados` está activo. Bloquea conexiones duplicadas por estudiante y permite reenganche.
+- **Persistencia al terminar**: guarda `participaciones_juego` y `respuestas_juego` (incluyendo desconectados e invitados) e inyecta automáticamente un intento por cada estudiante identificado por el mismo pipeline de `/estudiante/intento` (`origen = "juego_en_vivo"`, `external_event_id = "juego:<pin>:<student_id>"`).
 
-`WS /ws/juegos/{pin}/host?token=<sesión docente/admin dueño>`: igual que antes (`estado`, `siguiente_pregunta`, `terminar`, `jugador_unido`,
-`jugador_salio`, `jugadores`, `jugador_respondio`, `ranking`, `pregunta`; gracia de 120 s si el host cae).
+---
 
-`WS /ws/juegos/{pin}/jugador`:
-- Primer mensaje `{apodo, token?, jugador_token?}`. `token` = sesión de **estudiante** → jugador identificado (ligado a su cuenta). Sin `token`:
-  solo si la partida permite invitados; si no, `{"tipo":"error","mensaje":"Esta partida requiere iniciar sesión"}` y cierre 1008.
-  Un `token` inválido o de docente/admin nunca entra como invitado (error y cierre). Sin `apodo`, un identificado usa su nombre (máx. 20).
-- Una conexión por estudiante y partida: una segunda simultánea recibe "Ya estás conectado a esta partida desde otro dispositivo o pestaña".
-  `jugador_token` (de `bienvenida`) reengancha el mismo slot; un estudiante desconectado que vuelve sin él recupera su lugar.
-- Partida de un curso: un estudiante no matriculado recibe `{"tipo":"error","mensaje":"No estás matriculado en este curso"}` (cierre 1008); los invitados siguen regidos solo por `permitir_invitados`.
-- Apodos: únicos por partida (sin distinguir mayúsculas), máx. 20, palabras prohibidas. Se eliminaron `student_id`/`device_key`.
-- Mensajes `bienvenida`, `estado`, `pregunta`, `responder`, `ranking` sin cambios. El `ranking` final suma `resultados_guardados: N`
-  (intentos cargados a estudiantes identificados; invitados no generan intento).
+## Motor de diagnóstico pedagógico (`analytics.py` y `ai_engine.py`)
 
-Persistencia (al terminar la partida, también de desconectados e invitados): `participaciones_juego` (puntaje, aciertos, total_preguntas, posicion, es_invitado)
-y `respuestas_juego` (pregunta_index, opcion_index, correcta, tiempo_respuesta_ms). Carga automática por el MISMO pipeline de `/estudiante/intento`
-(puntos, racha, insignias, analítica): `puntaje = round(100*aciertos/total)` con `total` = preguntas que se llegaron a abrir, `tema/materia` = materia del
-cuestionario (o su título), `errores` = temas (o enunciados) de las falladas/sin responder, `tiempo_respuesta` = promedio en segundos,
-`origen = "juego_en_vivo"`, `external_event_id = "juego:<pin>:<student_id>"` (idempotente).
+- **`analytics.py` (`StudentAnalytics`)**:
+  - `analizar_tendencia`, `analizar_errores_detallado`, `detectar_patrones_error`.
+  - `analizar_perfil_velocidad`: clasifica el ritmo del estudiante (`impulsivo`, `bloqueado`, `fluido`, `reflexivo`, `equilibrado`, `sin_datos`).
+  - `analizar_dominio_temas` y `generar_plan_estudio`: calcula dominio por tema y genera acciones priorizadas.
+  - `diagnosticar_estudiante`, `evaluar_riesgo_estudiante`, `analizar_curso` (incluye `grupos_refuerzo` y `recomendaciones_docente`) y `analizar_partida_pedagogica`.
+  - Gamificación adaptativa: `calcular_puntos_adaptativos`, `evaluar_desbloqueos`, `obtener_recomendacion_nivel`.
+- **`ai_engine.py`**:
+  - Soporta modo determinista por reglas (por defecto, `AI_ENABLED=false`) y proveedores LLM configurables (`openai`, `anthropic`, `gemini`, `local_ollama`).
+  - Aplica `DEFAULT_SYSTEM_PROMPT` o el prompt personalizado guardado en `AppConfig` (`ai_system_prompt`).
+  - `generate_assistant_response`: genera respuestas contextuales para `estudiante`, `docente` y `admin` usando métricas reales de la sesión y la pantalla activa.
 
-### Modelo de datos y migración
-- Tablas nuevas (se crean con `create_all`): `cuestionarios`, `preguntas_cuestionario`, `participaciones_juego`, `respuestas_juego`, `cursos`, `matriculas`
-  (única por `curso_id + student_id`; `student_id` = `est-<usuario>`, como en el resto del progreso). `integration_tokens` vuelve a tener modelo.
-- Columnas nuevas en tablas existentes, agregadas por migraciones idempotentes en `models.py` (`ALTER TABLE ... ADD COLUMN` solo si falta; SQLite y PostgreSQL):
-  `game_sessions` (docente_id, cuestionario_id, titulo, materia, preguntas_json, tiempo_por_pregunta, permitir_invitados, iniciado_en, terminado_en, curso_id),
-  `attempt_history.origen` y `account_users` (cedula, correo, debe_cambiar_password; la unicidad de `cedula` es un índice único `ix_account_users_cedula`
-  creado con `CREATE UNIQUE INDEX IF NOT EXISTS`, porque SQLite no permite `ADD COLUMN ... UNIQUE`; varios NULL conviven).
-  `student_profiles.device_key_hash` queda en la BD sin uso. Las partidas anteriores (sin snapshot) no aparecen en el historial.
-- El PIN ya no se reutiliza nunca (es la clave del historial).
-- Límite conocido (`# ponytail:` en `main.py`): el estado en vivo de las salas está en memoria de un solo proceso; las respuestas se guardan al terminar la partida.
+---
 
-## Cómo correr el proyecto
+## Modelo de datos y migraciones (`models.py`)
+
+- **Tablas (18 en total, creadas con `create_all`)**:
+  - Progreso y gamificación: `student_profiles`, `attempt_history`, `achievements`, `daily_streaks`, `agent_messages`.
+  - Cuentas y configuración: `account_users`, `user_sessions`, `integration_tokens`, `app_config`, `banned_nicknames`.
+  - Organización académica: `periodos_academicos`, `cursos`, `matriculas`.
+  - Cuestionarios y juego en vivo: `cuestionarios`, `preguntas_cuestionario`, `game_sessions`, `participaciones_juego`, `respuestas_juego`.
+- **Migraciones idempotentes (`before_create` en `models.py`, escritas para SQLite y PostgreSQL)**:
+  - `migrate_game_sessions`: agrega columnas de snapshot, tiempos, invitados y `curso_id`.
+  - `migrate_account_users`: agrega `cedula`, `correo`, `debe_cambiar_password` y el índice único `ix_account_users_cedula`.
+  - `migrate_attempt_history`: agrega `materia`, `external_event_id`, `feedback_json`, `origen` y su índice.
+  - `migrate_cursos_periodo`: agrega `cursos.periodo_id` y el índice `ix_cursos_periodo_id`.
+  - `migrate_agent_messages`: elimina la FK heredada de `agent_messages.student_id` → `student_profiles` (recreación segura en SQLite / `DROP CONSTRAINT` en PostgreSQL) para habilitar historial conversacional de docentes y administradores (`staff_{id}`).
+- `student_profiles.device_key_hash` permanece en la BD sin uso por compatibilidad con bases existentes. Los PIN nunca se reutilizan.
+
+---
+
+## Frontend (`frontend/src`, React + Vite + Tailwind)
+
+- **Sesión**: `{token, role, username, nombre, student_id, debe_cambiar_password}` en `localStorage.authSession`, validada contra `/auth/me` al cargar.
+- **Proxy de desarrollo (`frontend/vite.config.js`)**: enruta `/auth`, `/estudiante`, `/docente`, `/periodos`, `/admin`, `/chatbot`, `/asistente`, `/juegos`, `/sistema`, `/integraciones`, `/api` y `/ws`.
+- **Pantallas y componentes clave**:
+  - **Acceso y contraseñas**: `Landing`, `AuthCard`, `PinJoin`, `PasswordForzada` / `PanelCambiarPassword` (`CambiarPassword.jsx`).
+  - **Asistente contextual (`AsistenteDrawer.jsx`)**: panel lateral desplegable (compacto o ampliado) accesible desde `Sidebar.jsx` y botón flotante para los tres roles; muestra estado del motor IA y si hay prompt personalizado, sugerencias adaptadas a la pantalla actual, filtro por curso para docentes y reinicio de conversación (`DELETE /asistente/historial`) con validación de respuesta y manejo de error inline.
+  - **Estudiante**: `ChatTab` (chat tutor dedicado), `EstudianteTab` + `ProgresoPanel` (con `GraficoEvolucion`, etiquetas de `origen` y diagnóstico pedagógico), `MisCursosTab`, `UnirseTab`, `JuegoJugador` (`/juego/<pin>`).
+  - **Docente**:
+    - `DocenteTab`: resumen del curso, alertas, grupos de refuerzo, filtro por curso (`CursoSelect.jsx`), inspección de progreso individual y restablecimiento de contraseña de estudiante.
+    - `CursosTab`: filtros por período académico, creación/edición con selector de período y vista previa, archivado y restauración de cursos, gestión de matrícula y `CargaEstudiantes`.
+    - `CuestionariosTab`: estudio de cuestionarios con barra de progreso de completitud, navegación rápida por pregunta, etiquetas de tema/materia, duración estimada, vista previa, duplicación y guarda contra cambios sin guardar.
+    - `JuegoEnVivoTab`: consola de lanzamiento con búsqueda de cuestionarios, presets de tiempo por pregunta (15s–60s), resumen previo de sala y consola host en vivo.
+    - `HistorialJuegosTab` (con filtro por curso, detalle por pregunta y exportación `.xlsx`) y `CargaMasivaTab`.
+  - **Admin**: todas las vistas de docente + `AdminTab` con subsecciones de **Docentes**, **Períodos** (crear, editar, marcar vigente, cerrar/reabrir), **Motor IA y Prompt base del sistema** (editor con presets, límite de 4 000 caracteres y restauración por defecto), **Moderación de apodos** e **Integraciones** (`IntegracionesPanel`).
+
+---
+
+## Cómo ejecutar y verificar
 
 ```bash
-python -m pytest tests/ -q -p no:warnings   # ~170 tests, ~40 s (SQLite en memoria)
+# Backend: tests (SQLite en memoria, no toca students.db)
+python -m pytest tests/ -q -p no:warnings   # 238 tests, 136 subtests
 
-cd frontend && npm install && npm run build  # genera frontend/dist
-uvicorn main:app --port 8000                 # http://127.0.0.1:8000
-# desarrollo del frontend: backend en :8000 + `npm run dev` -> http://localhost:5173
+# Frontend: compilación de producción (genera frontend/dist)
+cd frontend && npm install && npm run build
+
+# Servidor (sirve API + frontend/dist)
+uvicorn main:app --port 8000                # http://127.0.0.1:8000
+
+# Desarrollo del frontend con recarga en vivo
+# Backend en :8000 + `npm run dev` en frontend/ -> http://localhost:5173
 ```
 
-Credenciales admin por defecto: `admin` / `changeme123` (`ADMIN_SEED_USERNAME` / `ADMIN_SEED_PASSWORD`) — **cambiarlas antes de mostrar el proyecto**.
-
-## Frontend (`frontend/src`, React + Vite + Tailwind, sin router)
-
-Sesión única `{token, role, username, nombre, student_id, debe_cambiar_password}` (`api.js` + hook `useSesion` en `hooks.js`, guardada en `localStorage.authSession`,
-validada con `/auth/me` al cargar; 401 → se descarta). Sin `student_id`/`device_key` en ninguna petición (solo `?student_id=` de docente/admin).
-
-Pantallas:
-- Con `debe_cambiar_password`, antes que cualquier otra pantalla (cualquier rol): `PasswordForzada` (`CambiarPassword.jsx`); al terminar se actualiza la sesión guardada.
-  Todos los roles tienen "Cambiar contraseña" en la barra lateral (`PanelCambiarPassword`).
-- Sin sesión, `/`: `Landing` (wordmark, propósito, `PinJoin` → `/juego/<PIN>`, `AuthCard` con "Iniciar sesión" / "Crear cuenta de estudiante" + "Código de curso (opcional)").
-- `/juego/<pin>` (`JuegoJugador`): título y `curso_nombre` de la partida (el error "No estás matriculado…" se muestra con enlace a Mis cursos); estudiante con sesión → solo apodo (envía `token`); sin sesión → `AuthCard` +
-  "Entrar como invitado" solo si `permitir_invitados`; final con "Tu resultado se guardó" y enlace `/?tab=progreso`.
-- Estudiante: Chat (`ChatTab`), Mi progreso (`EstudianteTab` + `ProgresoPanel` + intento manual), Mis cursos (`MisCursosTab`: lista + "Unirme con código"), Unirse a un juego (`UnirseTab`).
-- Docente: Panel (`DocenteTab`: resumen, alertas, estudiantes registrados → `ProgresoPanel` por `?student_id=`; filtro por curso), Cursos (`CursosTab`: lista/crear/editar/archivar con confirmación inline;
-  detalle con código grande + regenerar, estudiantes (quitar, ver progreso) y `CargaEstudiantes`: plantilla, arrastrar/subir .xlsx/.csv, resultado, error por fila y descarga única de credenciales), Cuestionarios (`CuestionariosTab`:
-  lista, editor con validación espejo, duplicar/eliminar con confirmación inline, guarda contra cambios sin guardar), Juego en vivo
-  (`JuegoEnVivoTab`: cuestionario + curso opcional + tiempo + invitados; consola host; "N resultados guardados" + "Ver en historial"), Historial de juegos
-  (`HistorialJuegosTab`: lista con filtro y columna de curso, detalle, barras por opción, exportar .xlsx vía fetch+Bearer), Carga masiva de resultados (`CargaMasivaTab`, curso opcional).
-- Selector de curso compartido: `CursoSelect.jsx` (`useCursoFiltro`; recuerda el último curso en `localStorage.cursoSeleccionado`).
-- Admin: lo del docente (ve la columna docente y puede asignarlo al crear/editar un curso) + Administración (`AdminTab`: docentes, LLM, palabras prohibidas,
-  Integraciones = `IntegracionesPanel`: interruptor por plataforma (`ui/Switch`), endpoint copiable, payload, tokens: generar/listar/revocar).
-- Sidebar por rol (`Sidebar.jsx`, `tabsParaRol`): estudiante Chat, Mi progreso, Mis cursos, Unirse; docente Panel, Cursos, Cuestionarios, Juego en vivo, Historial, Carga masiva (+ Administración para admin). Eliminados: `QuizPlayer`, `IntegracionesTab`, `InfoTooltip`, `data/preguntasQuiz.js`.
-
-## Pendiente / observaciones
-
-- `PATCH /admin/integraciones/tokens/{id}`: la revocación es definitiva; `{"revocado": false}` responde 422 ("crea uno nuevo"). El frontend solo ofrece "Revocar".
-- Lista completa de pendientes y problemas conocidos: `PENDIENTES.md`.
-- `Content-Disposition` ya está expuesto por CORS (`expose_headers`).
-- Backend: `/estudiante/estadisticas` (`ultimos_intentos`) no expone `origen` (`juego_en_vivo`), así que el frontend no puede etiquetarlo.
-- Humo cursos/carga de estudiantes/cambio de clave/integraciones (HTTP) verificado contra una copia de `students.db` (plantilla, carga 3 + 1 error, credenciales una sola vez, 403 hasta cambiar clave, webhook Kahoot).
-- Humo E2E (HTTP + WS) verificado contra una copia de `students.db` (admin → docente → cuestionario → 2 estudiantes → partida sin invitados →
-  invitado rechazado → historial/exportación/progreso del estudiante).
+Credenciales admin semilla por defecto: `admin` / `changeme123` (`ADMIN_SEED_USERNAME` / `ADMIN_SEED_PASSWORD`). Cambiarlas antes de cualquier demostración.
