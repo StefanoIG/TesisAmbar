@@ -4,6 +4,7 @@ import { API_BASE, fetchConSesion, formatearFecha, mensajeDeError } from '../api
 import { MATERIAS_COMUNES, plural } from '../formatters.js'
 import { LETRAS_OPCION } from '../hooks.js'
 import { animate, DURATION, EASE, prefersReducedMotion, pulseElement, useEntrance, utils } from '../motion.js'
+import ConfirmarConPasswordModal from './ConfirmarConPasswordModal.jsx'
 import Spinner from './Spinner.jsx'
 import {
   Badge,
@@ -145,16 +146,9 @@ export default function CuestionariosTab({ sesion, onSesionExpirada, onDirtyChan
 
   async function abrirVistaPrevia(id) {
     setAviso(null)
-    setAbriendoId(id)
-    try {
-      const response = await fetchConSesion(`${API_BASE}/docente/cuestionarios/${id}`, {}, sesion.token, onSesionExpirada)
-      if (!response.ok) throw new Error(await mensajeDeError(response))
-      setVistaPrevia(await response.json())
-    } catch (err) {
-      setAviso({ texto: err.message, ok: false })
-    } finally {
-      setAbriendoId(null)
-    }
+    const response = await fetchConSesion(`${API_BASE}/docente/cuestionarios/${id}`, {}, sesion.token, onSesionExpirada)
+    if (!response.ok) throw new Error(await mensajeDeError(response))
+    setVistaPrevia(await response.json())
   }
 
   async function duplicarDesdePrevia(id) {
@@ -258,12 +252,12 @@ function VistaPrevia({ cuestionario, ocupado, onVolver, onEditar, onDuplicar }) 
         actions={
           <>
             {!cuestionario.es_ejemplo && (
-              <Button variant="secondary" onClick={onEditar} disabled={ocupado}>
+              <Button variant="secondary" onClick={onEditar} disabled={ocupado} className="whitespace-nowrap">
                 <Pencil size={14} />
                 Editar
               </Button>
             )}
-            <Button onClick={onDuplicar} disabled={ocupado}>
+            <Button onClick={onDuplicar} disabled={ocupado} className="whitespace-nowrap">
               <Copy size={14} />
               {ocupado ? 'Duplicando...' : cuestionario.es_ejemplo ? 'Duplicar para editar' : 'Duplicar'}
             </Button>
@@ -325,8 +319,9 @@ function ListaCuestionarios({
   onVerPrevia,
   onRecargar,
 }) {
-  const [confirmarId, setConfirmarId] = useState(null)
-  const [ocupadoId, setOcupadoId] = useState(null)
+  const [modalAccion, setModalAccion] = useState(null) // { tipo: 'ver' | 'eliminar', cuestionario }
+  const [duplicandoId, setDuplicandoId] = useState(null)
+  const [eliminandoId, setEliminandoId] = useState(null)
   const [busqueda, setBusqueda] = useState('')
   const [materiaFiltro, setMateriaFiltro] = useState('')
   const listRootRef = useRef(null)
@@ -354,26 +349,46 @@ function ListaCuestionarios({
     })
   }, [lista, busqueda, materiaFiltro])
 
-  async function accion(id, metodo, sufijo, textoOk) {
-    setOcupadoId(id)
+  async function duplicar(id) {
+    setDuplicandoId(id)
     setAviso(null)
     try {
       const response = await fetchConSesion(
-        `${API_BASE}/docente/cuestionarios/${id}${sufijo}`,
-        { method: metodo },
+        `${API_BASE}/docente/cuestionarios/${id}/duplicar`,
+        { method: 'POST' },
         sesion.token,
         onSesionExpirada
       )
       if (!response.ok) throw new Error(await mensajeDeError(response))
-      setAviso({ texto: textoOk, ok: true })
-      setConfirmarId(null)
+      setAviso({ texto: 'Cuestionario duplicado. Ya puedes editar la copia.', ok: true })
       await onRecargar()
     } catch (err) {
       setAviso({ texto: err.message, ok: false })
     } finally {
-      setOcupadoId(null)
+      setDuplicandoId(null)
     }
   }
+
+  async function eliminar(id) {
+    setEliminandoId(id)
+    setAviso(null)
+    try {
+      const response = await fetchConSesion(
+        `${API_BASE}/docente/cuestionarios/${id}`,
+        { method: 'DELETE' },
+        sesion.token,
+        onSesionExpirada
+      )
+      if (!response.ok) throw new Error(await mensajeDeError(response))
+      setAviso({ texto: 'Cuestionario eliminado.', ok: true })
+      await onRecargar()
+    } finally {
+      setEliminandoId(null)
+    }
+  }
+
+  const esVer = modalAccion?.tipo === 'ver'
+  const tituloCuestionarioModal = modalAccion?.cuestionario?.titulo || ''
 
   return (
     <div ref={listRootRef} className="flex flex-col gap-6">
@@ -436,7 +451,7 @@ function ListaCuestionarios({
               </THead>
               <TBody>
                 {filtrados.map((c) => {
-                  const ocupado = ocupadoId === c.id || abriendoId === c.id
+                  const ocupado = duplicandoId === c.id || eliminandoId === c.id || abriendoId === c.id
                   const cargandoAbrir = abriendoId === c.id
                   return (
                     <Tr key={c.id}>
@@ -453,51 +468,52 @@ function ListaCuestionarios({
                       </Td>
                       <Td numeric>{formatearFecha(c.actualizado_en)}</Td>
                       <Td align="right">
-                        {confirmarId === c.id ? (
-                          <span className="inline-flex flex-wrap items-center justify-end gap-2">
-                            <span className="text-xs text-ink-muted">¿Eliminar este cuestionario?</span>
-                            <Button
-                              variant="danger"
-                              size="sm"
-                              disabled={ocupado}
-                              onClick={() => accion(c.id, 'DELETE', '', 'Cuestionario eliminado.')}
-                            >
-                              {ocupado ? 'Eliminando...' : 'Sí, eliminar'}
-                            </Button>
-                            <Button variant="secondary" size="sm" disabled={ocupado} onClick={() => setConfirmarId(null)}>
-                              <X size={13} />
-                              Cancelar
-                            </Button>
-                          </span>
-                        ) : (
-                          <span className="inline-flex flex-wrap items-center justify-end gap-2">
-                            <Button variant="ghost" size="sm" onClick={() => onVerPrevia(c.id)} disabled={ocupado}>
-                              <Eye size={13} />
-                              Ver preguntas
-                            </Button>
-                            {!c.es_ejemplo && (
-                              <Button variant="secondary" size="sm" onClick={() => onEditar(c.id)} disabled={ocupado}>
-                                <Pencil size={13} />
-                                {cargandoAbrir ? 'Abriendo...' : 'Editar'}
-                              </Button>
-                            )}
+                        <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            className="whitespace-nowrap"
+                            onClick={() => setModalAccion({ tipo: 'ver', cuestionario: c })}
+                            disabled={ocupado}
+                          >
+                            <Eye size={13} />
+                            Ver preguntas
+                          </Button>
+                          {!c.es_ejemplo && (
                             <Button
                               variant="secondary"
                               size="sm"
+                              className="whitespace-nowrap"
+                              onClick={() => onEditar(c.id)}
                               disabled={ocupado}
-                              onClick={() => accion(c.id, 'POST', '/duplicar', 'Cuestionario duplicado. Ya puedes editar la copia.')}
                             >
-                              <Copy size={13} />
-                              Duplicar
+                              <Pencil size={13} />
+                              {cargandoAbrir ? 'Abriendo...' : 'Editar'}
                             </Button>
-                            {!c.es_ejemplo && (
-                              <Button variant="ghost" size="sm" disabled={ocupado} onClick={() => setConfirmarId(c.id)}>
-                                <Trash2 size={13} />
-                                Eliminar
-                              </Button>
-                            )}
-                          </span>
-                        )}
+                          )}
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            className="whitespace-nowrap"
+                            disabled={ocupado}
+                            onClick={() => duplicar(c.id)}
+                          >
+                            <Copy size={13} />
+                            {duplicandoId === c.id ? 'Duplicando...' : 'Duplicar'}
+                          </Button>
+                          {!c.es_ejemplo && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="text-danger border-danger/30 hover:bg-danger-50 hover:border-danger/50 hover:text-danger whitespace-nowrap"
+                              disabled={ocupado}
+                              onClick={() => setModalAccion({ tipo: 'eliminar', cuestionario: c })}
+                            >
+                              <Trash2 size={13} />
+                              {eliminandoId === c.id ? 'Eliminando...' : 'Eliminar'}
+                            </Button>
+                          )}
+                        </span>
                       </Td>
                     </Tr>
                   )
@@ -507,6 +523,25 @@ function ListaCuestionarios({
           )}
         </>
       )}
+
+      <ConfirmarConPasswordModal
+        abierto={Boolean(modalAccion)}
+        titulo={esVer ? '¿Ver las preguntas del cuestionario?' : '¿Eliminar este cuestionario?'}
+        descripcion={
+          esVer
+            ? `Vas a abrir el contenido completo y las respuestas correctas de «${tituloCuestionarioModal}».`
+            : `Se eliminará «${tituloCuestionarioModal}» de forma permanente. Las partidas ya finalizadas conservarán su historial.`
+        }
+        tono={esVer ? 'primary' : 'danger'}
+        textoConfirmar={esVer ? 'Ver preguntas' : 'Sí, eliminar'}
+        sesion={sesion}
+        onSesionExpirada={onSesionExpirada}
+        onCancelar={() => setModalAccion(null)}
+        onConfirmado={() => {
+          if (!modalAccion) return undefined
+          return esVer ? onVerPrevia(modalAccion.cuestionario.id) : eliminar(modalAccion.cuestionario.id)
+        }}
+      />
     </div>
   )
 }
@@ -531,6 +566,7 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
   const [errores, setErrores] = useState([])
   const [aviso, setAviso] = useState(null)
   const [confirmarSalida, setConfirmarSalida] = useState(false)
+  const [confirmarGuardar, setConfirmarGuardar] = useState(false)
   const [confirmarBorrarPreguntaClave, setConfirmarBorrarPreguntaClave] = useState(null)
   const arribaRef = useRef(null)
   const editorRootRef = useRef(null)
@@ -718,15 +754,7 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
     }, 30)
   }
 
-  async function guardar(event) {
-    event.preventDefault()
-    setAviso(null)
-    const problemas = validar(form)
-    setErrores(problemas)
-    if (problemas.length > 0) {
-      arribaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      return
-    }
+  async function ejecutarGuardado({ propagarError = false } = {}) {
     setGuardando(true)
     try {
       const response = await fetchConSesion(
@@ -745,11 +773,28 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
       setBase(JSON.stringify(haciaApi(guardado)))
       setAviso({ texto: 'Cuestionario guardado.', ok: true })
     } catch (err) {
+      if (propagarError) throw err
       setAviso({ texto: err.message, ok: false })
       arribaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     } finally {
       setGuardando(false)
     }
+  }
+
+  async function guardar(event) {
+    event.preventDefault()
+    setAviso(null)
+    const problemas = validar(form)
+    setErrores(problemas)
+    if (problemas.length > 0) {
+      arribaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
+    if (form.id !== null) {
+      setConfirmarGuardar(true)
+      return
+    }
+    await ejecutarGuardado()
   }
 
   function volver() {
@@ -762,25 +807,26 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
   }
 
   return (
-    <form ref={editorRootRef} onSubmit={guardar} noValidate className="flex flex-col gap-6">
-      <div ref={arribaRef} className="scroll-mt-6">
-        <SubViewHeader
-          backLabel="Volver a cuestionarios"
-          onBack={volver}
-          title={form.id ? 'Editar cuestionario' : 'Estudio de cuestionarios'}
-          badges={sucio ? <Badge tone="warning">Cambios sin guardar</Badge> : null}
-          subtitle={
-            form.id
-              ? 'Actualiza los datos generales, el orden o la respuesta correcta de cada pregunta.'
-              : 'Diseña tus preguntas con vista del mapa completo, temas detectados y estado de preparación.'
-          }
-          actions={
-            <Button type="submit" disabled={guardando}>
-              {guardando ? 'Guardando...' : 'Guardar cuestionario'}
-            </Button>
-          }
-        />
-      </div>
+    <>
+      <form ref={editorRootRef} onSubmit={guardar} noValidate className="flex flex-col gap-6">
+        <div ref={arribaRef} className="scroll-mt-6">
+          <SubViewHeader
+            backLabel="Volver a cuestionarios"
+            onBack={volver}
+            title={form.id ? 'Editar cuestionario' : 'Estudio de cuestionarios'}
+            badges={sucio ? <Badge tone="warning">Cambios sin guardar</Badge> : null}
+            subtitle={
+              form.id
+                ? 'Actualiza los datos generales, el orden o la respuesta correcta de cada pregunta.'
+                : 'Diseña tus preguntas con vista del mapa completo, temas detectados y estado de preparación.'
+            }
+            actions={
+              <Button type="submit" disabled={guardando} className="whitespace-nowrap">
+                {guardando ? 'Guardando...' : 'Guardar cuestionario'}
+              </Button>
+            }
+          />
+        </div>
 
       {confirmarSalida && (
         <Notice tone="warning">
@@ -1178,15 +1224,20 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
             })}
 
             <div className="border-t border-line pt-4 flex flex-wrap items-center justify-between gap-3">
-              <Button variant="secondary" onClick={agregarPregunta} disabled={form.preguntas.length >= MAX_PREGUNTAS}>
+              <Button
+                variant="secondary"
+                className="whitespace-nowrap"
+                onClick={agregarPregunta}
+                disabled={form.preguntas.length >= MAX_PREGUNTAS}
+              >
                 <Plus size={15} />
                 Agregar pregunta
               </Button>
               <div className="flex flex-wrap items-center gap-2.5">
-                <Button variant="secondary" onClick={volver} disabled={guardando}>
+                <Button variant="secondary" className="whitespace-nowrap" onClick={volver} disabled={guardando}>
                   Cancelar
                 </Button>
-                <Button type="submit" disabled={guardando}>
+                <Button type="submit" className="whitespace-nowrap" disabled={guardando}>
                   {guardando ? 'Guardando...' : 'Guardar cuestionario'}
                 </Button>
               </div>
@@ -1195,5 +1246,18 @@ function Editor({ inicial, sesion, onSesionExpirada, onDirtyChange, onCerrar }) 
         </div>
       </div>
     </form>
+
+    <ConfirmarConPasswordModal
+      abierto={confirmarGuardar}
+      titulo="¿Guardar los cambios del cuestionario?"
+      descripcion={`Se actualizarán las preguntas y respuestas de «${form.titulo.trim() || 'este cuestionario'}» para futuras partidas.`}
+      tono="primary"
+      textoConfirmar="Guardar cambios"
+      sesion={sesion}
+      onSesionExpirada={onSesionExpirada}
+      onCancelar={() => setConfirmarGuardar(false)}
+      onConfirmado={() => ejecutarGuardado({ propagarError: true })}
+    />
+  </>
   )
 }
