@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Clock, Compass, Download, Lightbulb, RotateCw } from 'lucide-react'
 import { API_BASE, descargarArchivo, fetchConSesion, formatearFecha, mensajeDeError } from '../api.js'
 import { etiquetaEstadoTema, plural, tonoEstadoTema } from '../formatters.js'
 import { animate, DURATION, EASE, stagger, useAnimeScope, useEntrance } from '../motion.js'
 import Spinner from './Spinner.jsx'
+import SubNav, { SubNavPanel } from './SubNav.jsx'
 import CursoSelect, { etiquetaCurso, useCursoFiltro } from './CursoSelect.jsx'
 import StatTile from './StatTile.jsx'
 import { LETRAS_OPCION } from '../hooks.js'
@@ -126,10 +127,23 @@ function ListaJuegos({ sesion, onSesionExpirada, onAbrir }) {
 
 function DetalleJuego({ pin, sesion, onSesionExpirada, onVolver }) {
   const [datos, setDatos] = useState(null)
+  const [seccionActiva, setSeccionActiva] = useState('resumen')
   const [error, setError] = useState('')
   const [exportando, setExportando] = useState(false)
   const [errorExport, setErrorExport] = useState('')
   const detailRef = useRef(null)
+
+  useEffect(() => {
+    setSeccionActiva('resumen')
+  }, [pin])
+
+  const secciones = useMemo(
+    () => [
+      { id: 'resumen', label: 'Resumen y ranking', badge: datos?.ranking?.length ?? 0, badgeTone: 'neutral' },
+      { id: 'preguntas', label: 'Preguntas', badge: datos?.preguntas?.length ?? 0, badgeTone: 'neutral' },
+    ],
+    [datos?.ranking?.length, datos?.preguntas?.length]
+  )
 
   useEntrance(detailRef, { y: 10, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(datos) }, [Boolean(datos), pin])
 
@@ -222,55 +236,65 @@ function DetalleJuego({ pin, sesion, onSesionExpirada, onVolver }) {
         <StatTile label="Mejor puntaje" value={mejor} />
       </div>
 
-      {analisis && <AnalisisPedagogicoPartida analisis={analisis} />}
+      <SubNav secciones={secciones} activa={seccionActiva} onChange={setSeccionActiva} />
 
-      <section className="flex flex-col gap-3">
-        <h3 className="text-base font-semibold text-ink">Ranking</h3>
-        {ranking.length === 0 ? (
-          <EmptyState>Nadie participó en esta partida.</EmptyState>
-        ) : (
-          <Table>
-            <THead>
-              <Th>#</Th>
-              <Th>Apodo</Th>
-              <Th>Estudiante</Th>
-              <Th align="right">Aciertos</Th>
-              <Th align="right">Puntaje</Th>
-            </THead>
-            <TBody>
-              {ranking.map((r, i) => (
-                <Tr key={`${r.apodo}-${i}`}>
-                  <Td numeric>{r.posicion}</Td>
-                  <Td>{r.apodo}</Td>
-                  <Td>
-                    {r.es_invitado ? (
-                      <Badge>Invitado</Badge>
-                    ) : (
-                      <>
-                        {r.nombre || '--'}
-                        {r.usuario && <span className="text-xs text-ink-muted ml-1.5">@{r.usuario}</span>}
-                      </>
-                    )}
-                  </Td>
-                  <Td align="right" numeric>
-                    {r.aciertos}/{r.total}
-                  </Td>
-                  <Td align="right" numeric className="font-medium">
-                    {r.puntaje}
-                  </Td>
-                </Tr>
-              ))}
-            </TBody>
-          </Table>
+      <SubNavPanel key={seccionActiva}>
+        {seccionActiva === 'resumen' && (
+          <>
+            {analisis && <AnalisisPedagogicoPartida analisis={analisis} />}
+
+            <Card title="Ranking">
+              {ranking.length === 0 ? (
+                <EmptyState>Nadie participó en esta partida.</EmptyState>
+              ) : (
+                <Table>
+                  <THead>
+                    <Th>#</Th>
+                    <Th>Apodo</Th>
+                    <Th>Estudiante</Th>
+                    <Th align="right">Aciertos</Th>
+                    <Th align="right">Puntaje</Th>
+                  </THead>
+                  <TBody>
+                    {ranking.map((r, i) => (
+                      <Tr key={`${r.apodo}-${i}`}>
+                        <Td numeric>{r.posicion}</Td>
+                        <Td>{r.apodo}</Td>
+                        <Td>
+                          {r.es_invitado ? (
+                            <Badge>Invitado</Badge>
+                          ) : (
+                            <>
+                              {r.nombre || '--'}
+                              {r.usuario && <span className="text-xs text-ink-muted ml-1.5">@{r.usuario}</span>}
+                            </>
+                          )}
+                        </Td>
+                        <Td align="right" numeric>
+                          {r.aciertos}/{r.total}
+                        </Td>
+                        <Td align="right" numeric className="font-medium">
+                          {r.puntaje}
+                        </Td>
+                      </Tr>
+                    ))}
+                  </TBody>
+                </Table>
+              )}
+            </Card>
+          </>
         )}
-      </section>
 
-      <section className="flex flex-col gap-3">
-        <h3 className="text-base font-semibold text-ink">Detalle por pregunta</h3>
-        {preguntas.map((q) => (
-          <PreguntaStats key={q.index} q={q} />
-        ))}
-      </section>
+        {seccionActiva === 'preguntas' && (
+          <div className="flex flex-col gap-3">
+            {preguntas.length === 0 ? (
+              <EmptyState>Esta partida no tiene preguntas registradas.</EmptyState>
+            ) : (
+              preguntas.map((q) => <PreguntaStats key={q.index} q={q} />)
+            )}
+          </div>
+        )}
+      </SubNavPanel>
     </div>
   )
 }

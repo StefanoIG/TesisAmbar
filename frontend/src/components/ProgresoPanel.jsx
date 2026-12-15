@@ -30,17 +30,19 @@ import Spinner from './Spinner.jsx'
 import StatTile from './StatTile.jsx'
 import { Badge, EmptyState, Notice, Table, THead, Th, TBody, Tr, Td } from './ui'
 
-// Progreso de un estudiante: lo propio (sin studentId) o el de otro (docente/admin, con studentId).
-// `recarga` cambia cuando el caller quiere forzar una nueva lectura.
-export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, recarga = 0 }) {
-  const [estadisticas, setEstadisticas] = useState(null)
-  const [error, setError] = useState('')
-  const panelRef = useRef(null)
+// Hook compartido para leer /estudiante/estadisticas una sola vez.
+// Solo limpia `estadisticas` a null cuando cambia `studentId` (no al incrementar `recarga`),
+// evitando parpadeos con spinner tras registrar un intento manual.
+export function useEstadisticasEstudiante({ sesion, onSesionExpirada, studentId, recarga = 0 }) {
+  const [estado, setEstado] = useState({ studentId, data: null, error: '' })
 
   useEffect(() => {
     let cancelado = false
+
     async function cargar() {
-      setError('')
+      setEstado((prev) =>
+        prev.studentId === studentId ? { ...prev, error: '' } : { studentId, data: null, error: '' }
+      )
       const query = studentId ? `?student_id=${encodeURIComponent(studentId)}` : ''
       try {
         const data = await pedirJson(
@@ -49,26 +51,70 @@ export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, rec
           onSesionExpirada,
           'No se pudo cargar el progreso.'
         )
-        if (!cancelado) setEstadisticas(data)
+        if (!cancelado) setEstado({ studentId, data, error: '' })
       } catch (err) {
         if (!cancelado) {
-          setError(err.message)
-          setEstadisticas(null)
+          setEstado({ studentId, data: null, error: err.message })
         }
       }
     }
-    setEstadisticas(null)
+
     cargar()
     return () => {
       cancelado = true
     }
   }, [studentId, recarga, sesion, onSesionExpirada])
 
+  const esActual = estado.studentId === studentId
+  return {
+    estadisticas: esActual ? estado.data : null,
+    error: esActual ? estado.error : '',
+  }
+}
+
+export function tieneDiagnosticoEstudiante(estadisticas) {
+  if (!estadisticas) return false
+  const errores = estadisticas.errores_frecuentes || []
+  const diagnostico = estadisticas.diagnostico || null
+  const planEstudio = diagnostico?.plan_estudio || []
+  const perfilVelocidad = diagnostico?.perfil_velocidad || null
+  const dominioTemas = diagnostico?.dominio_temas || []
+  const erroresDetallados = diagnostico?.errores_detallados || null
+  const cronicos = erroresDetallados?.cronicos || []
+  const superados = erroresDetallados?.superados || []
+  const mejorRacha = diagnostico?.mejor_racha ?? null
+
+  return (
+    planEstudio.length > 0 ||
+    Boolean(perfilVelocidad && (perfilVelocidad.perfil !== 'sin_datos' || (mejorRacha != null && mejorRacha > 0))) ||
+    dominioTemas.length > 0 ||
+    cronicos.length > 0 ||
+    superados.length > 0 ||
+    errores.length > 0
+  )
+}
+
+export function ProgresoResumen({ estadisticas }) {
+  const rootRef = useRef(null)
+  const perfil = estadisticas?.perfil || {}
+  const totalIntentos = estadisticas?.total_intentos ?? 0
+  const promedio =
+    totalIntentos > 0 && estadisticas?.promedio != null ? Number(estadisticas.promedio).toFixed(1) : '--'
+  const deltaReciente =
+    totalIntentos >= 2 &&
+    typeof estadisticas?.cambio_reciente === 'number' &&
+    !Number.isNaN(estadisticas.cambio_reciente)
+      ? Math.round(estadisticas.cambio_reciente * 10) / 10
+      : undefined
+  const insignias = Array.isArray(estadisticas?.insignias) ? estadisticas.insignias : []
+  const insigniasKey = insignias.join('|')
+  const mejorRacha = estadisticas?.diagnostico?.mejor_racha ?? null
+
   useAnimeScope(
-    panelRef,
+    rootRef,
     () => {
       if (!estadisticas) return
-      const root = panelRef.current
+      const root = rootRef.current
       if (!root) return
 
       const kpis = root.querySelectorAll('[data-kpi-tile]')
@@ -82,6 +128,16 @@ export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, rec
           onComplete: utils.cleanInlineStyles,
         })
       }
+    },
+    [Boolean(estadisticas)]
+  )
+
+  useAnimeScope(
+    rootRef,
+    () => {
+      if (!estadisticas || !insigniasKey) return
+      const root = rootRef.current
+      if (!root) return
 
       const badges = root.querySelectorAll('[data-badge-pop]')
       if (badges.length) {
@@ -93,58 +149,14 @@ export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, rec
           onComplete: utils.cleanInlineStyles,
         })
       }
-
-      const planCards = root.querySelectorAll('[data-plan-card]')
-      if (planCards.length) {
-        animate(planCards, {
-          opacity: [0, 1],
-          translateY: [12, 0],
-          delay: stagger(55, { start: 80 }),
-          duration: DURATION.normal,
-          ease: EASE.out,
-          onComplete: utils.cleanInlineStyles,
-        })
-      }
-
-      const masteryBars = root.querySelectorAll('[data-mastery-bar]')
-      if (masteryBars.length) {
-        animate(masteryBars, {
-          scaleX: [0, 1],
-          delay: stagger(45, { start: 100 }),
-          duration: DURATION.slow,
-          ease: EASE.expo,
-        })
-      }
     },
-    [estadisticas]
+    [Boolean(estadisticas), insigniasKey]
   )
 
-  if (error) return <Notice tone="danger">{error}</Notice>
-  if (!estadisticas) return <Spinner label="Cargando progreso..." />
-
-  const perfil = estadisticas.perfil || {}
-  const totalIntentos = estadisticas.total_intentos ?? 0
-  const promedio =
-    totalIntentos > 0 && estadisticas.promedio != null ? Number(estadisticas.promedio).toFixed(1) : '--'
-  const deltaReciente =
-    totalIntentos >= 2 && typeof estadisticas.cambio_reciente === 'number' && !Number.isNaN(estadisticas.cambio_reciente)
-      ? Math.round(estadisticas.cambio_reciente * 10) / 10
-      : undefined
-  const intentos = estadisticas.ultimos_intentos || []
-  const errores = estadisticas.errores_frecuentes || []
-  const insignias = Array.isArray(estadisticas.insignias) ? estadisticas.insignias : []
-  const diagnostico = estadisticas.diagnostico || null
-  const planEstudio = diagnostico?.plan_estudio || []
-  const perfilVelocidad = diagnostico?.perfil_velocidad || null
-  const dominioTemas = diagnostico?.dominio_temas || []
-  const erroresDetallados = diagnostico?.errores_detallados || null
-  const cronicos = erroresDetallados?.cronicos || []
-  const superados = erroresDetallados?.superados || []
-  const recuentoErrores = erroresDetallados?.recuento || {}
-  const mejorRacha = diagnostico?.mejor_racha ?? null
+  if (!estadisticas) return null
 
   return (
-    <div ref={panelRef} className="flex flex-col gap-5">
+    <div ref={rootRef} className="flex flex-col gap-4">
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <StatTile label="Puntos totales" value={perfil.puntos_totales ?? 0} />
         <StatTile label="Racha" value={plural(perfil.racha_dias ?? 0, 'día', 'días')} />
@@ -185,7 +197,61 @@ export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, rec
           ))}
         </div>
       )}
+    </div>
+  )
+}
 
+export function ProgresoDiagnostico({ estadisticas }) {
+  const rootRef = useRef(null)
+  const hayContenido = tieneDiagnosticoEstudiante(estadisticas)
+
+  useAnimeScope(
+    rootRef,
+    () => {
+      if (!hayContenido) return
+      const root = rootRef.current
+      if (!root) return
+
+      const planCards = root.querySelectorAll('[data-plan-card]')
+      if (planCards.length) {
+        animate(planCards, {
+          opacity: [0, 1],
+          translateY: [12, 0],
+          delay: stagger(55, { start: 80 }),
+          duration: DURATION.normal,
+          ease: EASE.out,
+          onComplete: utils.cleanInlineStyles,
+        })
+      }
+
+      const masteryBars = root.querySelectorAll('[data-mastery-bar]')
+      if (masteryBars.length) {
+        animate(masteryBars, {
+          scaleX: [0, 1],
+          delay: stagger(45, { start: 100 }),
+          duration: DURATION.slow,
+          ease: EASE.expo,
+        })
+      }
+    },
+    [estadisticas, hayContenido]
+  )
+
+  if (!hayContenido) return null
+
+  const errores = estadisticas.errores_frecuentes || []
+  const diagnostico = estadisticas.diagnostico || null
+  const planEstudio = diagnostico?.plan_estudio || []
+  const perfilVelocidad = diagnostico?.perfil_velocidad || null
+  const dominioTemas = diagnostico?.dominio_temas || []
+  const erroresDetallados = diagnostico?.errores_detallados || null
+  const cronicos = erroresDetallados?.cronicos || []
+  const superados = erroresDetallados?.superados || []
+  const recuentoErrores = erroresDetallados?.recuento || {}
+  const mejorRacha = diagnostico?.mejor_racha ?? null
+
+  return (
+    <div ref={rootRef} className="flex flex-col gap-5">
       {planEstudio.length > 0 && (
         <section className="rounded-lg border border-line bg-surface p-4 flex flex-col gap-3">
           <div className="flex items-center justify-between gap-2">
@@ -332,7 +398,16 @@ export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, rec
           )}
         </div>
       )}
+    </div>
+  )
+}
 
+export function ProgresoHistorial({ estadisticas }) {
+  if (!estadisticas) return null
+  const intentos = estadisticas.ultimos_intentos || []
+
+  return (
+    <div className="flex flex-col gap-5">
       {intentos.length >= 2 && <GraficoEvolucion intentos={intentos} />}
 
       <section className="flex flex-col gap-2">
@@ -370,6 +445,23 @@ export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, rec
           </Table>
         )}
       </section>
+    </div>
+  )
+}
+
+// Progreso de un estudiante: lo propio (sin studentId) o el de otro (docente/admin, con studentId).
+// `recarga` cambia cuando el caller quiere forzar una nueva lectura.
+export default function ProgresoPanel({ sesion, onSesionExpirada, studentId, recarga = 0 }) {
+  const { estadisticas, error } = useEstadisticasEstudiante({ sesion, onSesionExpirada, studentId, recarga })
+
+  if (error) return <Notice tone="danger">{error}</Notice>
+  if (!estadisticas) return <Spinner label="Cargando progreso..." />
+
+  return (
+    <div className="flex flex-col gap-5">
+      <ProgresoResumen estadisticas={estadisticas} />
+      <ProgresoDiagnostico estadisticas={estadisticas} />
+      <ProgresoHistorial estadisticas={estadisticas} />
     </div>
   )
 }

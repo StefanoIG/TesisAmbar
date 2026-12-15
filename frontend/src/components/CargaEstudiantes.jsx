@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, KeyRound, Upload } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Download, FileSpreadsheet, KeyRound, Upload } from 'lucide-react'
 import { API_BASE, descargarArchivo, fetchConSesion, mensajeDeError } from '../api.js'
 import { animate, DURATION, EASE, prefersReducedMotion, useEntrance } from '../motion.js'
 import Spinner from './Spinner.jsx'
@@ -36,8 +36,10 @@ export default function CargaEstudiantes({ curso, sesion, onSesionExpirada, onPr
   const [credBajando, setCredBajando] = useState(false)
   const [credDescargadas, setCredDescargadas] = useState(false)
   const [credError, setCredError] = useState('')
+  const [mostrarColumnas, setMostrarColumnas] = useState(false)
   const uploadIconRef = useRef(null)
   const resultadoRef = useRef(null)
+  const columnasRef = useRef(null)
 
   useLayoutEffect(() => {
     const icon = uploadIconRef.current
@@ -58,6 +60,7 @@ export default function CargaEstudiantes({ curso, sesion, onSesionExpirada, onPr
   }, [arrastrando])
 
   useEntrance(resultadoRef, { y: 12, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(resultado) }, [resultado])
+  useEntrance(columnasRef, { y: 6, duration: DURATION.fast, ease: EASE.out, enabled: mostrarColumnas }, [mostrarColumnas])
 
   const credencialesPendientes = Boolean(resultado?.credenciales_id && !credDescargadas)
 
@@ -176,26 +179,41 @@ export default function CargaEstudiantes({ curso, sesion, onSesionExpirada, onPr
         ))}
       </ol>
 
-      <section className="flex flex-col gap-2">
-        <h4 className="text-sm font-semibold text-ink">Columnas del archivo</h4>
-        <Table>
-          <THead>
-            <Th>Columna</Th>
-            <Th>Obligatoria</Th>
-            <Th>Qué va aquí</Th>
-            <Th>Ejemplo</Th>
-          </THead>
-          <TBody>
-            {COLUMNAS.map((c) => (
-              <Tr key={c.nombre}>
-                <Td className="font-mono text-xs">{c.nombre}</Td>
-                <Td>{c.requerida ? <Badge tone="clay">Obligatoria</Badge> : <Badge>Opcional</Badge>}</Td>
-                <Td>{c.detalle}</Td>
-                <Td className="font-mono text-xs text-ink-muted">{c.ejemplo}</Td>
-              </Tr>
-            ))}
-          </TBody>
-        </Table>
+      <section className="flex flex-col gap-2.5">
+        <button
+          type="button"
+          aria-expanded={mostrarColumnas}
+          onClick={() => setMostrarColumnas((v) => !v)}
+          className="inline-flex items-center gap-2 text-sm font-medium text-ink-muted hover:text-ink w-fit rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300"
+        >
+          {mostrarColumnas ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+          <span>Ver columnas esperadas del archivo</span>
+          <Badge tone="neutral" className="tnum">
+            {COLUMNAS.length}
+          </Badge>
+        </button>
+        {mostrarColumnas && (
+          <div ref={columnasRef}>
+            <Table>
+              <THead>
+                <Th>Columna</Th>
+                <Th>Obligatoria</Th>
+                <Th>Qué va aquí</Th>
+                <Th>Ejemplo</Th>
+              </THead>
+              <TBody>
+                {COLUMNAS.map((c) => (
+                  <Tr key={c.nombre}>
+                    <Td className="font-mono text-xs">{c.nombre}</Td>
+                    <Td>{c.requerida ? <Badge tone="clay">Obligatoria</Badge> : <Badge>Opcional</Badge>}</Td>
+                    <Td>{c.detalle}</Td>
+                    <Td className="font-mono text-xs text-ink-muted">{c.ejemplo}</Td>
+                  </Tr>
+                ))}
+              </TBody>
+            </Table>
+          </div>
+        )}
       </section>
 
       <div>

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Calendar, Check, CheckCircle2, KeyRound, Plus, RefreshCw, RotateCcw, Star, X } from 'lucide-react'
 import { enviarJson, formatearFecha, pedirJson } from '../api.js'
 import { etiquetaRol } from '../formatters.js'
 import { DURATION, EASE, popElement, pulseElement, useEntrance } from '../motion.js'
 import Spinner from './Spinner.jsx'
+import SubNav, { SubNavPanel } from './SubNav.jsx'
 import ProgresoPanel from './ProgresoPanel.jsx'
 import CargaEstudiantes from './CargaEstudiantes.jsx'
 import {
@@ -829,6 +830,8 @@ function FormCurso({ curso, sesion, onSesionExpirada, onListo, onCancelar }) {
 function DetalleCurso({ id, sesion, onSesionExpirada, onVolver, onCredencialesPendientes }) {
   const [curso, setCurso] = useState(null)
   const [estudiantes, setEstudiantes] = useState(null)
+  const [seccionActiva, setSeccionActiva] = useState('estudiantes')
+  const [credencialesPendientes, setCredencialesPendientes] = useState(false)
   const [busqueda, setBusqueda] = useState('')
   const [error, setError] = useState('')
   const [accionError, setAccionError] = useState('')
@@ -841,8 +844,23 @@ function DetalleCurso({ id, sesion, onSesionExpirada, onVolver, onCredencialesPe
   const [claveTemporal, setClaveTemporal] = useState(null) // { nombre, usuario, password_temporal }
   const [seleccionado, setSeleccionado] = useState(null)
   const progresoRef = useRef(null)
+  const pendingScrollRef = useRef(false)
   const detailRef = useRef(null)
   const codigoRef = useRef(null)
+  const importarRef = useRef(null)
+
+  const manejarCredencialesPendientes = useCallback(
+    (valor) => {
+      const pendiente = Boolean(valor)
+      setCredencialesPendientes(pendiente)
+      onCredencialesPendientes?.(pendiente)
+    },
+    [onCredencialesPendientes]
+  )
+
+  useEffect(() => {
+    setSeccionActiva('estudiantes')
+  }, [id])
 
   useEntrance(detailRef, { y: 10, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(curso && estudiantes) }, [
     Boolean(curso && estudiantes),
@@ -863,8 +881,42 @@ function DetalleCurso({ id, sesion, onSesionExpirada, onVolver, onCredencialesPe
 
   useEntrance(
     progresoRef,
-    { y: 12, duration: DURATION.normal, ease: EASE.out, enabled: Boolean(seleccionado) },
-    [seleccionado?.student_id]
+    {
+      y: 12,
+      duration: DURATION.normal,
+      ease: EASE.out,
+      enabled: Boolean(seleccionado) && seccionActiva === 'estudiantes',
+    },
+    [seleccionado?.student_id, seccionActiva]
+  )
+
+  useEntrance(
+    importarRef,
+    {
+      y: 8,
+      duration: DURATION.fast,
+      ease: EASE.out,
+      enabled: Boolean(curso && estudiantes) && seccionActiva === 'importar',
+    },
+    [Boolean(curso && estudiantes), seccionActiva]
+  )
+
+  const secciones = useMemo(
+    () => [
+      {
+        id: 'estudiantes',
+        label: 'Estudiantes',
+        badge: estudiantes ? estudiantes.length : undefined,
+        badgeTone: 'neutral',
+      },
+      {
+        id: 'importar',
+        label: 'Importar estudiantes',
+        badge: credencialesPendientes ? 'Pendiente' : undefined,
+        badgeTone: 'warning',
+      },
+    ],
+    [estudiantes, credencialesPendientes]
   )
 
   const cargar = useCallback(async () => {
@@ -886,11 +938,26 @@ function DetalleCurso({ id, sesion, onSesionExpirada, onVolver, onCredencialesPe
   }, [cargar])
 
   function seleccionarEstudiante(est) {
+    const mismoEnEstudiantes = seccionActiva === 'estudiantes' && seleccionado?.student_id === est.student_id
     setSeleccionado(est)
-    setTimeout(() => {
-      progresoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }, 50)
+    if (mismoEnEstudiantes) {
+      requestAnimationFrame(() => {
+        progresoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      })
+      return
+    }
+    pendingScrollRef.current = true
+    setSeccionActiva('estudiantes')
   }
+
+  useEffect(() => {
+    if (!pendingScrollRef.current || seccionActiva !== 'estudiantes' || !seleccionado) return undefined
+    pendingScrollRef.current = false
+    const frameId = requestAnimationFrame(() => {
+      progresoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+    return () => cancelAnimationFrame(frameId)
+  }, [seccionActiva, seleccionado?.student_id])
 
   async function regenerar() {
     setRegenerando(true)
@@ -1040,142 +1107,164 @@ function DetalleCurso({ id, sesion, onSesionExpirada, onVolver, onCredencialesPe
         </div>
       )}
 
-      <Card title={`Estudiantes (${estudiantes.length})`}>
-        {estudiantes.length === 0 ? (
-          <EmptyState title="Este curso aún no tiene estudiantes">
-            Comparte el código de inscripción o usa la carga masiva más abajo.
-          </EmptyState>
-        ) : (
-          <>
-            <SearchInput
-              value={busqueda}
-              onChange={setBusqueda}
-              ariaLabel="Buscar estudiante"
-              placeholder="Buscar por nombre, usuario o cédula..."
-              className="max-w-sm"
-            />
+      <SubNav secciones={secciones} activa={seccionActiva} onChange={setSeccionActiva} />
 
-            {filtrados.length === 0 ? (
-              <EmptyState>Sin coincidencias para «{busqueda.trim()}».</EmptyState>
+      {seccionActiva === 'estudiantes' && (
+        <SubNavPanel key="estudiantes">
+          {seleccionado && (
+            <div ref={progresoRef} className="scroll-mt-6">
+              <Card
+                title={`Progreso de ${seleccionado.nombre}`}
+                description={`@${seleccionado.usuario}`}
+                actions={
+                  <Button variant="ghost" size="sm" onClick={() => setSeleccionado(null)} aria-label="Cerrar detalle">
+                    <X size={14} />
+                    Cerrar
+                  </Button>
+                }
+              >
+                <ProgresoPanel sesion={sesion} onSesionExpirada={onSesionExpirada} studentId={seleccionado.student_id} />
+              </Card>
+            </div>
+          )}
+
+          <Card title={`Estudiantes (${estudiantes.length})`}>
+            {estudiantes.length === 0 ? (
+              <EmptyState
+                title="Este curso aún no tiene estudiantes"
+                action={
+                  curso.activo ? (
+                    <Button variant="secondary" size="sm" onClick={() => setSeccionActiva('importar')}>
+                      Ir a importar estudiantes
+                    </Button>
+                  ) : null
+                }
+              >
+                Comparte el código de inscripción o importa la nómina desde un archivo Excel o CSV.
+              </EmptyState>
             ) : (
-              <Table>
-                <THead>
-                  <Th>Estudiante</Th>
-                  <Th>Cédula</Th>
-                  <Th>Correo</Th>
-                  <Th align="right">Intentos</Th>
-                  <Th align="right">Promedio</Th>
-                  <Th>Matrícula</Th>
-                  <Th />
-                </THead>
-                <TBody>
-                  {filtrados.map((e) => (
-                    <Tr key={e.student_id} className={seleccionado?.student_id === e.student_id ? 'bg-moss-50/60' : ''}>
-                      <Td>
-                        <button
-                          type="button"
-                          onClick={() => seleccionarEstudiante(e)}
-                          className="font-medium text-ink hover:text-moss-700 text-left underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 rounded-sm"
-                        >
-                          {e.nombre}
-                        </button>
-                        <span className="block text-xs text-ink-muted">@{e.usuario}</span>
-                      </Td>
-                      <Td numeric>{e.cedula || '--'}</Td>
-                      <Td>{e.correo || '--'}</Td>
-                      <Td align="right" numeric>
-                        {e.intentos}
-                      </Td>
-                      <Td align="right" numeric>
-                        {e.intentos > 0 ? Number(e.promedio).toFixed(1) : '--'}
-                      </Td>
-                      <Td numeric>{formatearFecha(e.fecha_matricula)}</Td>
-                      <Td align="right">
-                        {quitando === e.student_id ? (
-                          <span className="inline-flex flex-wrap items-center justify-end gap-2">
-                            <span className="text-xs text-ink-muted">¿Quitar del curso?</span>
-                            <Button variant="danger" size="sm" disabled={quitandoCargando} onClick={() => quitar(e.student_id)}>
-                              {quitandoCargando ? 'Quitando...' : 'Sí, quitar'}
-                            </Button>
-                            <Button variant="secondary" size="sm" disabled={quitandoCargando} onClick={() => setQuitando(null)}>
-                              Cancelar
-                            </Button>
-                          </span>
-                        ) : confirmaReset === e.student_id ? (
-                          <span className="inline-flex flex-wrap items-center justify-end gap-2">
-                            <span className="text-xs text-ink-muted">¿Generar nueva clave temporal?</span>
-                            <Button variant="primary" size="sm" disabled={reseteando} onClick={() => restablecerClave(e)}>
-                              {reseteando ? 'Generando...' : 'Sí, restablecer'}
-                            </Button>
-                            <Button variant="secondary" size="sm" disabled={reseteando} onClick={() => setConfirmaReset(null)}>
-                              Cancelar
-                            </Button>
-                          </span>
-                        ) : (
-                          <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                setQuitando(null)
-                                setConfirmaReset(e.student_id)
-                              }}
-                              aria-label={`Restablecer clave de ${e.nombre}`}
+              <>
+                <SearchInput
+                  value={busqueda}
+                  onChange={setBusqueda}
+                  ariaLabel="Buscar estudiante"
+                  placeholder="Buscar por nombre, usuario o cédula..."
+                  className="max-w-sm"
+                />
+
+                {filtrados.length === 0 ? (
+                  <EmptyState>Sin coincidencias para «{busqueda.trim()}».</EmptyState>
+                ) : (
+                  <Table>
+                    <THead>
+                      <Th>Estudiante</Th>
+                      <Th>Cédula</Th>
+                      <Th>Correo</Th>
+                      <Th align="right">Intentos</Th>
+                      <Th align="right">Promedio</Th>
+                      <Th>Matrícula</Th>
+                      <Th />
+                    </THead>
+                    <TBody>
+                      {filtrados.map((e) => (
+                        <Tr key={e.student_id} className={seleccionado?.student_id === e.student_id ? 'bg-moss-50/60' : ''}>
+                          <Td>
+                            <button
+                              type="button"
+                              onClick={() => seleccionarEstudiante(e)}
+                              className="font-medium text-ink hover:text-moss-700 text-left underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss-300 rounded-sm"
                             >
-                              <KeyRound size={13} />
-                              Restablecer clave
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                setConfirmaReset(null)
-                                setQuitando(e.student_id)
-                              }}
-                              aria-label={`Quitar a ${e.nombre} del curso`}
-                            >
-                              Quitar
-                            </Button>
-                          </span>
-                        )}
-                      </Td>
-                    </Tr>
-                  ))}
-                </TBody>
-              </Table>
+                              {e.nombre}
+                            </button>
+                            <span className="block text-xs text-ink-muted">@{e.usuario}</span>
+                          </Td>
+                          <Td numeric>{e.cedula || '--'}</Td>
+                          <Td>{e.correo || '--'}</Td>
+                          <Td align="right" numeric>
+                            {e.intentos}
+                          </Td>
+                          <Td align="right" numeric>
+                            {e.intentos > 0 ? Number(e.promedio).toFixed(1) : '--'}
+                          </Td>
+                          <Td numeric>{formatearFecha(e.fecha_matricula)}</Td>
+                          <Td align="right">
+                            {quitando === e.student_id ? (
+                              <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                                <span className="text-xs text-ink-muted">¿Quitar del curso?</span>
+                                <Button variant="danger" size="sm" disabled={quitandoCargando} onClick={() => quitar(e.student_id)}>
+                                  {quitandoCargando ? 'Quitando...' : 'Sí, quitar'}
+                                </Button>
+                                <Button variant="secondary" size="sm" disabled={quitandoCargando} onClick={() => setQuitando(null)}>
+                                  Cancelar
+                                </Button>
+                              </span>
+                            ) : confirmaReset === e.student_id ? (
+                              <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                                <span className="text-xs text-ink-muted">¿Generar nueva clave temporal?</span>
+                                <Button variant="primary" size="sm" disabled={reseteando} onClick={() => restablecerClave(e)}>
+                                  {reseteando ? 'Generando...' : 'Sí, restablecer'}
+                                </Button>
+                                <Button variant="secondary" size="sm" disabled={reseteando} onClick={() => setConfirmaReset(null)}>
+                                  Cancelar
+                                </Button>
+                              </span>
+                            ) : (
+                              <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    setQuitando(null)
+                                    setConfirmaReset(e.student_id)
+                                  }}
+                                  aria-label={`Restablecer clave de ${e.nombre}`}
+                                >
+                                  <KeyRound size={13} />
+                                  Restablecer clave
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    setConfirmaReset(null)
+                                    setQuitando(e.student_id)
+                                  }}
+                                  aria-label={`Quitar a ${e.nombre} del curso`}
+                                >
+                                  Quitar
+                                </Button>
+                              </span>
+                            )}
+                          </Td>
+                        </Tr>
+                      ))}
+                    </TBody>
+                  </Table>
+                )}
+              </>
             )}
-          </>
-        )}
-      </Card>
-
-      {seleccionado && (
-        <div ref={progresoRef} className="scroll-mt-6">
-          <Card
-            title={`Progreso de ${seleccionado.nombre}`}
-            description={`@${seleccionado.usuario}`}
-            actions={
-              <Button variant="ghost" size="sm" onClick={() => setSeleccionado(null)} aria-label="Cerrar detalle">
-                <X size={14} />
-                Cerrar
-              </Button>
-            }
-          >
-            <ProgresoPanel sesion={sesion} onSesionExpirada={onSesionExpirada} studentId={seleccionado.student_id} />
           </Card>
-        </div>
+        </SubNavPanel>
       )}
 
-      {curso.activo ? (
-        <CargaEstudiantes
-          curso={curso}
-          sesion={sesion}
-          onSesionExpirada={onSesionExpirada}
-          onProcesado={cargar}
-          onCredencialesPendientes={onCredencialesPendientes}
-        />
-      ) : (
-        <Notice tone="warning">Este curso está archivado: no se pueden cargar estudiantes.</Notice>
-      )}
+      <div
+        ref={importarRef}
+        role="tabpanel"
+        hidden={seccionActiva !== 'importar'}
+        className={seccionActiva === 'importar' ? 'flex flex-col gap-6' : 'hidden'}
+      >
+        {curso.activo ? (
+          <CargaEstudiantes
+            curso={curso}
+            sesion={sesion}
+            onSesionExpirada={onSesionExpirada}
+            onProcesado={cargar}
+            onCredencialesPendientes={manejarCredencialesPendientes}
+          />
+        ) : (
+          <Notice tone="warning">Este curso está archivado: no se pueden cargar estudiantes.</Notice>
+        )}
+      </div>
     </div>
   )
 }
