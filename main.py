@@ -42,6 +42,7 @@ from schemas import (
     LoginRequest, LoginResponse, MeResponse, RegistroEstudianteRequest,
     CrearDocenteRequest, DocenteResponse, ActualizarDocenteRequest,
     CuestionarioIn, CursoIn, UnirseCursoRequest, CambiarPasswordRequest,
+    VerificarPasswordRequest,
     CrearPeriodoRequest, ActualizarPeriodoRequest,
     CrearIntegrationTokenRequest, IntegrationTokenCreatedResponse, IntegrationTokenResponse,
     ActualizarIntegrationTokenRequest, IntegracionToggleRequest,
@@ -336,6 +337,20 @@ def cambiar_password(
     if error:
         raise HTTPException(status_code=400 if "actual no es correcta" in error else 422, detail=error)
     return {"detail": "Contraseña actualizada"}
+
+
+@app.post(
+    "/auth/verificar-password",
+    dependencies=[Depends(_rate_limit("auth_verificar_password", 15, 60))],
+)
+def verificar_password(
+    body: VerificarPasswordRequest,
+    user: AccountUser = Depends(require_sesion),
+):
+    """Verifica la contraseña actual del usuario autenticado sin crear una nueva sesión."""
+    if not auth.verify_password(body.password, user.password_hash, user.password_salt):
+        raise HTTPException(status_code=400, detail="La contraseña no es correcta.")
+    return {"ok": True}
 
 
 

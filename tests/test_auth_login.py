@@ -139,6 +139,66 @@ class LoginTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 401)
 
+    def test_verificar_password_valida_devuelve_ok_sin_crear_sesion_extra(self):
+        self._create_user("profe_verif", "secreta123", role="docente")
+        login = self.client.post("/auth/login", json={"username": "profe_verif", "password": "secreta123"})
+        self.assertEqual(login.status_code, 200)
+        token = login.json()["token"]
+
+        with self.factory() as session:
+            sesiones_antes = session.query(UserSession).count()
+
+        response = self.client.post(
+            "/auth/verificar-password",
+            json={"password": "secreta123"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"ok": True})
+
+        with self.factory() as session:
+            sesiones_despues = session.query(UserSession).count()
+        self.assertEqual(sesiones_despues, sesiones_antes)
+
+    def test_verificar_password_incorrecta_devuelve_400_en_espanol(self):
+        self._create_user("profe_verif_bad", "secreta123", role="docente")
+        login = self.client.post("/auth/login", json={"username": "profe_verif_bad", "password": "secreta123"})
+        token = login.json()["token"]
+
+        response = self.client.post(
+            "/auth/verificar-password",
+            json={"password": "otra_password"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["detail"], "La contraseña no es correcta.")
+
+    def test_verificar_password_requiere_sesion_valida(self):
+        sin_token = self.client.post("/auth/verificar-password", json={"password": "secreta123"})
+        self.assertEqual(sin_token.status_code, 401)
+
+        token_invalido = self.client.post(
+            "/auth/verificar-password",
+            json={"password": "secreta123"},
+            headers={"Authorization": "Bearer token-inexistente"},
+        )
+        self.assertEqual(token_invalido.status_code, 401)
+
+    def test_verificar_password_funciona_para_docente_y_admin(self):
+        for username, role in (("profe_ok", "docente"), ("admin_ok", "admin")):
+            self._create_user(username, "claveSegura99", role=role)
+            login = self.client.post("/auth/login", json={"username": username, "password": "claveSegura99"})
+            self.assertEqual(login.status_code, 200)
+            token = login.json()["token"]
+
+            ok = self.client.post(
+                "/auth/verificar-password",
+                json={"password": "claveSegura99"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            self.assertEqual(ok.status_code, 200)
+            self.assertEqual(ok.json(), {"ok": True})
+
 
 if __name__ == "__main__":
     unittest.main()

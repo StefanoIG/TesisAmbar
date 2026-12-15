@@ -72,6 +72,10 @@ class CambiarPasswordRequest(BaseModel):
     password_nueva: str = Field(..., min_length=1)
 
 
+class VerificarPasswordRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
+
+
 class MeResponse(BaseModel):
     """Usuario actual a partir de la sesión"""
     username: str
