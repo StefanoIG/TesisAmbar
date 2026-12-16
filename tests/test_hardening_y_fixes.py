@@ -77,6 +77,22 @@ class DatabaseAndApiInfoTests(ApiTestCase):
         finally:
             mem_engine.dispose()
 
+    def test_resolve_sqlite_url_normaliza_rutas_y_crea_directorio(self):
+        self.assertEqual(database.resolve_sqlite_url(None), "sqlite:///./students.db")
+        self.assertEqual(database.resolve_sqlite_url(""), "sqlite:///./students.db")
+        self.assertEqual(database.resolve_sqlite_url("./students.db"), "sqlite:///./students.db")
+        self.assertEqual(database.resolve_sqlite_url(":memory:"), "sqlite:///:memory:")
+        self.assertEqual(
+            database.resolve_sqlite_url("/app/data/students.db", ensure_parent=False),
+            "sqlite:////app/data/students.db",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "sub" / "nested" / "students.db"
+            self.assertFalse(target.parent.exists())
+            url = database.resolve_sqlite_url(str(target))
+            self.assertTrue(target.parent.is_dir())
+            self.assertEqual(url, f"sqlite:///{target.as_posix()}")
+
 
 class AiEngineSecurityAndTimeoutTests(unittest.TestCase):
     def test_openai_y_anthropic_reciben_timeout_explicito(self):

@@ -5,10 +5,29 @@ from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 import os
+from pathlib import Path
+from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
 from dotenv import load_dotenv
 
 load_dotenv()
+
+
+def resolve_sqlite_url(sqlite_path: Optional[str] = None, *, ensure_parent: bool = True) -> str:
+    """Normaliza SQLITE_PATH a una URL SQLAlchemy y crea la carpeta padre cuando aplica."""
+    raw = (sqlite_path or "").strip() or "./students.db"
+    if raw == ":memory:":
+        return "sqlite:///:memory:"
+    if raw.startswith("sqlite:"):
+        return raw
+
+    if ensure_parent:
+        parent = Path(raw).parent
+        if str(parent) not in ("", "."):
+            parent.mkdir(parents=True, exist_ok=True)
+
+    normalized = raw.replace("\\", "/")
+    return f"sqlite:///{normalized}"
 
 
 def configure_sqlite_engine(target_engine, database_url: str) -> None:
@@ -47,8 +66,8 @@ def mask_database_url(url: str) -> str:
 DB_TYPE = os.getenv("DB_TYPE", "sqlite")  # "sqlite" o "postgresql"
 
 if DB_TYPE == "sqlite":
-    # SQLite - Sin servidor, archivo local (ideal para desarrollo)
-    DATABASE_URL = "sqlite:///./students.db"
+    # SQLite - Sin servidor, archivo local (ideal para desarrollo y contenedor único)
+    DATABASE_URL = resolve_sqlite_url(os.getenv("SQLITE_PATH"))
     engine = create_engine(
         DATABASE_URL,
         connect_args={"check_same_thread": False},
