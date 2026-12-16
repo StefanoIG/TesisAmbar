@@ -117,15 +117,14 @@ start "Agente Educativo - Backend (8000)" /D "%CD%" cmd /k ""%VENV_PY%" -m uvico
 echo [..] Iniciando Frontend en http://localhost:5173 ...
 start "Agente Educativo - Frontend (5173)" /D "%CD%\frontend" cmd /k "npm run dev"
 
-REM 8. Esperar a que el Backend responda (hasta 12s) y abrir navegador
-echo [..] Esperando a que el servidor responda...
-for /L %%I in (1,1,12) do (
-    "%VENV_PY%" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/info', timeout=1)" >nul 2>&1
-    if not errorlevel 1 goto :backend_ready
-    timeout /t 1 /nobreak >nul 2>&1
+REM 8. Esperar a que Backend y Frontend respondan (hasta 20s) y abrir navegador
+echo [..] Esperando a que Backend (8000) y Frontend (5173) respondan...
+for /L %%I in (1,1,20) do (
+    "%VENV_PY%" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/info', timeout=1); urllib.request.urlopen('http://localhost:5173', timeout=1)" >nul 2>&1
+    if not errorlevel 1 goto :servers_ready
+    "%VENV_PY%" -c "import time; time.sleep(1)" >nul 2>&1
 )
-:backend_ready
-timeout /t 2 /nobreak >nul 2>&1
+:servers_ready
 
 start "" "http://localhost:5173"
 
