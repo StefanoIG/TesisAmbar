@@ -1,229 +1,275 @@
 # Agente Educativo Inteligente
 
-Prototipo académico multi-rol de agente educativo para plataformas gamificadas. Combina análisis determinista del desempeño estudiantil, gestión de cursos y períodos académicos, cuestionarios con juego en vivo por WebSockets, carga masiva desde Excel/CSV y un asistente contextual configurable (motor de reglas por defecto o LLM opcional).
+Prototipo funcional multi-rol desarrollado para validar el trabajo de titulación **«Modelo Metodológico para la Integración de Agentes Inteligentes en Plataformas Gamificadas Educativas»**. Combina diagnóstico pedagógico determinista, gestión académica por períodos y cursos, cuestionarios con juego en vivo por PIN y WebSockets, carga masiva desde Excel/CSV y un asistente contextual configurable (motor de reglas por defecto o LLM opcional).
 
----
-
-## Estado actual del prototipo
-
-| Área | Estado |
+| Necesito… | Camino directo |
 |---|---|
-| **Backend** | FastAPI + SQLAlchemy (SQLite por defecto; soporte configurado para PostgreSQL) |
-| **Frontend** | SPA en React + Vite + Tailwind en `frontend/` (servido por FastAPI desde `frontend/dist`) |
-| **Autenticación y roles** | `estudiante`, `docente` y `admin` con sesiones Bearer, cambio forzado de clave temporal, restablecimiento docente/admin y rate limiting en memoria |
-| **Gestión académica** | Períodos académicos (vigencia y cierre), cursos con código de inscripción, archivado/restauración y carga masiva de estudiantes (cédula ecuatoriana validada) |
-| **Gamificación y juego en vivo** | Estudio de cuestionarios, partidas en vivo por PIN y WebSockets, consola host, ranking, historial, análisis pedagógico y exportación a `.xlsx` |
-| **Diagnóstico pedagógico** | Tendencias, errores detallados, perfil de velocidad, dominio por tema, plan de estudio priorizado, alertas y grupos de refuerzo |
-| **Asistente contextual** | Panel lateral multi-rol (estudiante, docente y admin) con memoria conversacional y prompt base del sistema editable por el admin |
-| **Integraciones externas** | Interfaces receptoras preparadas para Kahoot, Quizizz y Classcraft (apagadas por defecto, gobernadas por el admin con tokens revocables) |
-| **Pruebas** | 238 tests de backend (+ 136 subtests) en verde y compilación de producción frontend en verde |
-
-> Para el contrato detallado de cada endpoint ver `ESTADO_ACTUAL.md`. Para limitaciones arquitectónicas y pendientes previos a defensa ver `PENDIENTES.md`.
+| Ejecutarlo en Windows con 1 clic | Doble clic en `iniciar.bat` (y `cargar_datos_prueba.bat` para datos demo) |
+| Desplegarlo con Docker (SQLite) | `docker compose up --build` → `http://localhost:8000` |
+| Desplegarlo con Docker + PostgreSQL | `docker compose --profile postgres up --build app-postgres` → `http://localhost:8000` |
+| Correr las pruebas y verificar el build | `python -m pytest tests/ -q -p no:warnings` y `cd frontend && npm run build` |
 
 ---
 
-## Instalación y ejecución rápida
+## Inicio rápido
 
-> Recomendado: Python 3.12 o superior y Node.js 18+.
+### Opción A — Windows en 1 clic (recomendada para demostraciones locales)
 
-### 1. Preparar entorno Python
+**Requisitos previos**: Python 3.12+ (con *Add python.exe to PATH*) y Node.js 18+/20+ LTS.
+
+1. **(Opcional) Cargar datos de demostración**: ejecuta `cargar_datos_prueba.bat` y confirma con `S`. Reinicia `students.db` con períodos, cursos, 4 docentes, 30 estudiantes, cuestionarios, partidas finalizadas y los 4 archivos de prueba en `datos_prueba/`.
+2. **Iniciar la aplicación**: haz doble clic en `iniciar.bat`. El script verifica Python y Node.js, crea `.env` desde `.env.example` si no existe, prepara el entorno virtual, instala dependencias de backend y frontend, levanta ambos servicios en ventanas separadas y abre el navegador automáticamente.
+3. **Accesos locales**:
+   - Interfaz web (Vite): `http://localhost:5173`
+   - Documentación interactiva API (Swagger): `http://127.0.0.1:8000/docs`
+   - Estado del servidor: `http://127.0.0.1:8000/api/info`
+4. **Detener**: cierra las dos ventanas abiertas (*Backend (8000)* y *Frontend (5173)*).
+
+> Si necesitas volver a ejecutar `cargar_datos_prueba.bat`, cierra primero la ventana del Backend para evitar bloqueos sobre `students.db`.
+
+---
+
+### Opción B — Despliegue con Docker
+
+La imagen `Dockerfile` es multi-etapa (compila el SPA en Node 20 y lo sirve junto con la API FastAPI y WebSockets desde Python 3.12 como usuario no privilegiado `appuser`, con `HEALTHCHECK` sobre `/api/info`).
+
+#### Modo SQLite persistente (por defecto)
 
 ```bash
-python -m venv venv
-
-# Windows PowerShell
-.\venv\Scripts\Activate.ps1
-
-# Linux / macOS
-source venv/bin/activate
-
-pip install -r requirements.txt
+docker compose up --build
 ```
 
-### 2. Compilar el frontend
+- Crea un volumen persistente (`sqlite_data`) montado en `/app/data` (donde se almacena `students.db`).
+- Abre `http://localhost:8000` (puerto configurable con `APP_PORT`).
+
+#### Modo PostgreSQL (perfil opcional)
 
 ```bash
+docker compose --profile postgres up --build app-postgres
+```
+
+- Levanta automáticamente `postgres:16-alpine` (con volumen `postgres_data` y `pg_isready`) y el contenedor `app-postgres` en `http://localhost:8000` sin entrar en conflicto de puerto con el servicio SQLite por defecto.
+- Para detener y conservar datos: `docker compose --profile postgres down`.
+
+---
+
+### Opción C — Instalación manual (Windows / Linux / macOS)
+
+```bash
+# 1. Crear y activar entorno virtual Python
+python -m venv venv
+# Windows PowerShell:
+.\venv\Scripts\Activate.ps1
+# Linux / macOS:
+# source venv/bin/activate
+
+# 2. Instalar dependencias del backend y copiar variables de entorno
+pip install -r requirements.txt
+cp .env.example .env
+
+# 3. Compilar el frontend para producción
 cd frontend
 npm install
 npm run build
 cd ..
+
+# 4. Iniciar el servidor (sirve API, WebSockets y frontend/dist en :8000)
+uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-### 3. Iniciar el servidor
-
-```bash
-uvicorn main:app --port 8000
-```
-
-Abrir `http://127.0.0.1:8000` (el backend sirve el frontend compilado en `frontend/dist`; `GET /api/info` muestra estado básico).
-
-Para desarrollo del frontend con recarga rápida: mantener el backend en `:8000` y ejecutar `npm run dev` dentro de `frontend/` (`http://localhost:5173`).
-
-### Base de datos
-
-- **SQLite (por defecto)**: crea `students.db` automáticamente sin configuración adicional.
-- **PostgreSQL (opcional)**: configurar en `.env`:
-  ```env
-  DB_TYPE=postgresql
-  DB_USER=postgres
-  DB_PASSWORD=tu_password
-  DB_HOST=localhost
-  DB_PORT=5432
-  DB_NAME=agente_educativo
-  ```
-  > Nota: la batería de pruebas actual valida sobre SQLite; antes de usar PostgreSQL en producción conviene ejecutar una verificación dedicada.
-
-### Credenciales iniciales de administración
-
-Al arrancar por primera vez se crea un administrador semilla con `ADMIN_SEED_USERNAME` / `ADMIN_SEED_PASSWORD` (por defecto `admin` / `changeme123`). **Cambiar estas credenciales antes de cualquier demostración.**
+- **Modo producción local**: abrir `http://127.0.0.1:8000`.
+- **Modo desarrollo con recarga rápida**: mantener `uvicorn main:app --reload --port 8000` y ejecutar `npm run dev` dentro de `frontend/` (`http://localhost:5173`; Vite redirige automáticamente las rutas de API y WebSockets a `:8000`).
 
 ---
 
-## Flujo de uso por rol
+## Credenciales de demostración y archivos de prueba
 
-1. **Estudiante**: se registra con nombre, usuario y contraseña (opcionalmente con código de curso) o ingresa con la clave temporal generada por carga masiva (con cambio obligatorio en el primer inicio). Registra intentos, consulta su progreso y gráfico de evolución, se une a cursos y partidas en vivo por PIN y utiliza el tutor/asistente contextual.
-2. **Docente**: crea y administra cursos por período académico, matricula estudiantes por código o Excel/CSV, restablece contraseñas temporales, diseña cuestionarios (2 a 4 opciones, hasta 50 preguntas), lanza partidas en vivo, consulta el panel de alertas y grupos de refuerzo, revisa el historial de partidas (con exportación `.xlsx`), importa resultados masivos y usa el copiloto docente.
-3. **Administrador**: accede a las funciones docentes en modo global, gestiona cuentas de docentes, administra períodos académicos (vigente/cerrado), configura el motor IA y el **prompt base del sistema**, modera apodos prohibidos y controla integraciones externas y tokens de servicio.
+> **Advertencia de seguridad**: al primer arranque se crea un administrador semilla con `ADMIN_SEED_USERNAME` / `ADMIN_SEED_PASSWORD` (`admin` / `changeme123` por defecto). **Cambia estas credenciales en `.env` o desde la interfaz antes de cualquier demostración pública o despliegue.**
+
+Tras ejecutar `cargar_datos_prueba.bat` (o `python generar_datos_prueba.py`) quedan disponibles las siguientes cuentas:
+
+| Rol | Usuario(s) | Contraseña | Alcance demo |
+|---|---|---|---|
+| **Administrador** | `admin` | `changeme123` *(o valor de `.env`)* | Gestión global, períodos, docentes, Motor IA y prompt, integraciones |
+| **Docente** | `prof.ramirez`, `prof.salazar`, `prof.mendoza`, `prof.ortega` | `Docente2026*` | Matemáticas, Ciencias Naturales, Lengua y Literatura, Programación |
+| **Estudiante** | `sofia.vargas`, `mateo.paredes`, `camila.torres`, `diego.zambrano`, `valentina.cevallos` *(30 cuentas en total)* | `Estud2026*` | Perfiles variados (fluido, mejora fuerte, reflexivo, impulsivo, bloqueado) |
+
+### Archivos listos para probar cargas masivas (`datos_prueba/`)
+
+| Archivo | Uso en la interfaz | Contenido |
+|---|---|---|
+| `datos_prueba/importar_estudiantes_nuevos.xlsx` | **Cursos → Carga masiva de estudiantes** | 8 estudiantes nuevos (cédulas ecuatorianas válidas) + 1 ya existente de otro curso |
+| `datos_prueba/importar_estudiantes_nuevos.csv` | **Cursos → Carga masiva de estudiantes** | 5 estudiantes nuevos adicionales en formato CSV |
+| `datos_prueba/importar_notas_matematicas_10A.xlsx` | **Carga masiva de resultados** | Resultados de evaluación para Matemáticas 10.º A |
+| `datos_prueba/importar_notas_ciencias_9B.csv` | **Carga masiva de resultados** | Resultados de evaluación para Ciencias Naturales 9.º B |
 
 ---
 
-## API Endpoints
+## Variables de entorno (`.env.example`)
 
-Todas las rutas protegidas utilizan `Authorization: Bearer <token>`. El detalle de payloads y códigos de respuesta está en `ESTADO_ACTUAL.md`.
+El archivo `.env.example` documenta todas las variables soportadas por el backend:
 
-| Área | Endpoints |
+| Grupo | Variables | Valor por defecto / Notas |
+|---|---|---|
+| **Base de datos** | `DB_TYPE`, `SQLITE_PATH` | `sqlite`, `./students.db` (en Docker: `/app/data/students.db`) |
+| **PostgreSQL** | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | `localhost`, `5432`, `postgres`, `password`, `agente_educativo` |
+| **Admin inicial** | `ADMIN_SEED_USERNAME`, `ADMIN_SEED_PASSWORD` | `admin`, `changeme123` (solo se aplica si no existe ningún admin) |
+| **Red y seguridad** | `CORS_ORIGINS`, `RATE_LIMIT_ENABLED` | Orígenes explícitos (rechaza `*` y `null`); rate limit activo (`true`) |
+| **Motor IA** | `AI_ENABLED`, `AI_PROVIDER`, `AI_MODEL`, `AI_SYSTEM_PROMPT` | `false` (motor determinista), `openai`, `gpt-4o-mini` |
+| **Credenciales LLM** | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OLLAMA_BASE_URL`, `AI_BASE_URL`, `AI_API_KEY` | Vacías por defecto (`OLLAMA_BASE_URL=http://127.0.0.1:11434`); también editables en caliente en **Administración → Motor IA** |
+
+---
+
+## Funcionalidades clave
+
+### Matriz por rol
+
+| Rol | Capacidades principales |
 |---|---|
-| **Sesión y seguridad** | `POST /auth/registro`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `POST /auth/cambiar-password` |
-| **Estudiante** | `POST /estudiante/inicio`, `POST /estudiante/intento`, `GET /estudiante/historial`, `GET /estudiante/estadisticas`, `POST /chatbot/mensaje`, `POST /estudiante/cursos/unirse`, `GET /estudiante/cursos` |
-| **Asistente multi-rol** | `POST /asistente/mensaje`, `DELETE /asistente/historial` |
+| **Estudiante** | Registro propio o ingreso con clave temporal (cambio obligatorio en el primer inicio); inscripción a cursos por código; registro de intentos; panel de progreso con gráfico de evolución, insignias, rachas y plan de estudio priorizado; unión a partidas en vivo por PIN; asistente tutor contextual. |
+| **Docente** | Gestión de cursos por período académico (código de inscripción, archivado/restauración); matrícula individual o masiva por Excel/CSV (validación de cédula ecuatoriana módulo 10 y descarga única de credenciales temporales); restablecimiento de contraseñas; creación y gestión de cuestionarios (2 a 4 opciones, hasta 50 preguntas) con **confirmación mediante contraseña** para acciones sensibles (`POST /auth/verificar-password`); consola de juego en vivo por PIN/WebSockets; historial de partidas con análisis por pregunta y exportación `.xlsx`; tablero de alertas y grupos de refuerzo; carga masiva de resultados; copiloto docente contextual. |
+| **Administrador** | Acceso docente en modo global; gestión de cuentas de docentes; administración de períodos académicos (crear, marcar vigente, cerrar y reabrir); configuración en caliente del **Motor IA** y del **prompt base del sistema** (con restauración al valor por defecto); moderación de apodos prohibidos; gobierno de integraciones externas y tokens de servicio revocables. |
+
+### Motor pedagógico determinista e IA configurable
+
+1. **Analítica determinista (`analytics.py`)**: calcula tendencias recientes (`mejorando`, `estable`, `bajando`), dominio por tema, análisis de errores frecuentes, perfil de velocidad de respuesta (`impulsivo`, `bloqueado`, `fluido`, `reflexivo`, `equilibrado`), plan de estudio priorizado, nivel de riesgo, grupos de refuerzo y gamificación adaptativa (puntos con bonificaciones, rachas diarias, insignias y recomendación de dificultad).
+2. **Motor de respuestas y asistente contextual (`ai_engine.py`)**: panel lateral disponible para los tres roles con memoria conversacional por usuario, conciencia de la pantalla/curso actual y tres modos de operación:
+   - **Reglas deterministas (por defecto, `AI_ENABLED=false`)**: costo cero, 100 % reproducible y auditable.
+   - **LLM local (`local_ollama`)**: ejecución privada sin dependencia de nube (ej. `llama3.2`, `mistral`).
+   - **LLM en la nube / compatible**: `openai`, `anthropic`, `gemini` u `openai_compatible` (Groq, OpenRouter, vLLM, etc.), regido por el **system prompt editable** desde administración.
+
+### Juego en vivo e integraciones preparadas
+
+- **Juego en vivo por PIN y WebSockets**: el docente lanza una partida desde cualquier cuestionario, controla el avance desde la consola host y al finalizar los resultados de los estudiantes identificados se registran automáticamente en el historial analítico y quedan disponibles para exportación a `.xlsx`.
+- **Integraciones externas preparadas**: endpoints dedicados para Kahoot (`/integraciones/kahoot/webhook`), Quizizz (`/integraciones/quizizz/webhook`) y Classcraft (`/integraciones/classcraft/resultado`), apagados por defecto y autenticados mediante `X-Role-Token` administrados por el rol `admin`.
+
+---
+
+## Arquitectura general
+
+```mermaid
+flowchart TD
+    UI["SPA React + Vite + Tailwind (frontend/)"]
+    API["FastAPI Backend (main.py) - REST Bearer & WebSockets"]
+    RBAC["Autenticación, RBAC y Rate Limiter (auth.py)"]
+    ACAD["Períodos, Cursos, Cuestionarios y Cargas Excel/CSV"]
+    GAME["Juego en vivo por PIN (WebSockets en memoria)"]
+    INT["Integraciones receptoras (Kahoot, Quizizz, Classcraft)"]
+    PED["Motor Pedagógico y Gamificación (analytics.py)"]
+    AI["Motor de Respuestas y Asistente (ai_engine.py: Reglas / LLM)"]
+    DB[("SQLAlchemy - 18 tablas (SQLite / PostgreSQL)")]
+
+    UI --> API
+    API --> RBAC
+    API --> ACAD
+    API --> GAME
+    API --> INT
+    ACAD --> PED
+    GAME --> PED
+    INT --> PED
+    PED --> DB
+    PED --> AI
+    AI --> DB
+```
+
+### Estructura del repositorio
+
+```text
+Prototipo-Agente-Educativo/
+├── iniciar.bat                      # Arranque 1 clic en Windows (Backend + Frontend + navegador)
+├── cargar_datos_prueba.bat          # Reinicia students.db con dataset demo y archivos de prueba
+├── Dockerfile                       # Imagen multi-etapa (Node 20 build + Python 3.12 runtime)
+├── docker-compose.yml               # Despliegue SQLite por defecto + perfil opcional PostgreSQL
+├── .env.example                     # Plantilla documentada de variables de entorno
+├── main.py                          # API FastAPI, WebSockets, rate limiting y servicio del SPA
+├── database.py                      # Conexión SQLite (con SQLITE_PATH) / PostgreSQL
+├── models.py                        # 18 modelos SQLAlchemy y migraciones idempotentes
+├── schemas.py                       # Esquemas Pydantic de entrada/salida
+├── auth.py                          # Sesiones Bearer, hash PBKDF2, RBAC y semilla admin
+├── periodos.py                      # Gestión de períodos académicos y vigencia
+├── cursos.py                        # Cursos, códigos de inscripción y matrículas
+├── cuestionarios.py                 # Validación de cuestionarios y semilla de ejemplo
+├── estudiantes_carga.py             # Carga masiva de estudiantes (cédula EC y credenciales)
+├── integraciones.py                 # Control de integraciones externas y tokens revocables
+├── analytics.py                     # Motor determinista de diagnóstico pedagógico y gamificación
+├── ai_engine.py                     # Motor de feedback y asistente (reglas + LLM + system prompt)
+├── generar_datos_prueba.py          # Semilla reproducible del dataset de demostración
+├── generar_plantilla.py             # Generador de plantilla Excel de resultados
+├── plantilla_carga_resultados.xlsx  # Plantilla servida por /docente/carga-masiva/plantilla
+├── datos_prueba/                    # 4 archivos CSV/XLSX listos para pruebas de carga masiva
+├── frontend/                        # SPA React + Vite + Tailwind
+├── tests/                           # Suite automatizada pytest (SQLite en memoria)
+└── requirements.txt                 # Dependencias Python fijadas
+```
+
+### Principales grupos de endpoints
+
+Todas las rutas protegidas requieren `Authorization: Bearer <token>`. El detalle interactivo de esquemas y códigos HTTP se consulta en `GET /docs`.
+
+| Área | Rutas principales |
+|---|---|
+| **Sesión y seguridad** | `POST /auth/registro`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `POST /auth/cambiar-password`, `POST /auth/verificar-password` |
+| **Estudiante** | `POST /estudiante/inicio`, `POST /estudiante/intento`, `GET /estudiante/historial`, `GET /estudiante/estadisticas`, `POST /estudiante/cursos/unirse`, `GET /estudiante/cursos` |
+| **Asistente contextual** | `POST /asistente/mensaje`, `DELETE /asistente/historial`, `POST /chatbot/mensaje` |
 | **Períodos académicos** | `GET /periodos`, `GET/POST /admin/periodos`, `PUT /admin/periodos/{id}`, `POST /admin/periodos/{id}/vigente`, `POST /admin/periodos/{id}/cerrar`, `POST /admin/periodos/{id}/reabrir` |
 | **Docente y analítica** | `GET /docente/estudiantes`, `POST /docente/estudiantes/{student_id}/reset-password`, `GET /docente/resumen-curso`, `GET /docente/alertas`, `GET /docente/carga-masiva/plantilla`, `POST /docente/carga-masiva` |
 | **Cursos y matrícula** | `GET/POST /docente/cursos`, `GET/PUT/DELETE /docente/cursos/{id}`, `POST /docente/cursos/{id}/restaurar`, `POST /docente/cursos/{id}/regenerar-codigo`, `GET /docente/cursos/{id}/estudiantes`, `DELETE /docente/cursos/{id}/estudiantes/{student_id}`, `GET /docente/cursos/{id}/estudiantes/plantilla`, `POST /docente/cursos/{id}/estudiantes/carga`, `GET /docente/cargas-estudiantes/{id}/credenciales` |
 | **Cuestionarios** | `GET/POST /docente/cuestionarios`, `GET/PUT/DELETE /docente/cuestionarios/{id}`, `POST /docente/cuestionarios/{id}/duplicar` |
-| **Juego en vivo** | `POST /juegos`, `GET /juegos/{pin}`, `WS /ws/juegos/{pin}/host`, `WS /ws/juegos/{pin}/jugador` |
-| **Historial de partidas** | `GET /docente/juegos`, `GET /docente/juegos/{pin}`, `GET /docente/juegos/{pin}/exportar` |
+| **Juego en vivo e historial** | `POST /juegos`, `GET /juegos/{pin}`, `WS /ws/juegos/{pin}/host`, `WS /ws/juegos/{pin}/jugador`, `GET /docente/juegos`, `GET /docente/juegos/{pin}`, `GET /docente/juegos/{pin}/exportar` |
 | **Administración** | `GET/POST /admin/docentes`, `PATCH /admin/docentes/{id}`, `GET/PUT /admin/config/llm`, `GET/POST/DELETE /admin/palabras-prohibidas`, `GET /admin/integraciones`, `PUT /admin/integraciones/{plataforma}`, `GET/POST /admin/integraciones/tokens`, `PATCH /admin/integraciones/tokens/{id}` |
-| **Integraciones** | `POST /integraciones/kahoot/webhook`, `POST /integraciones/quizizz/webhook`, `POST /integraciones/classcraft/resultado` (`X-Role-Token`) |
-| **Sistema** | `GET /sistema/ia`, `GET /api/info` |
+| **Integraciones externas** | `POST /integraciones/kahoot/webhook`, `POST /integraciones/quizizz/webhook`, `POST /integraciones/classcraft/resultado` (`X-Role-Token`) |
+| **Sistema** | `GET /api/info`, `GET /sistema/ia` |
 
 ---
 
-## Carga masiva (Excel / CSV)
+## Alcance y limitaciones conocidas del prototipo
 
-### Carga de resultados (`POST /docente/carga-masiva`)
-- Plantilla en `GET /docente/carga-masiva/plantilla` (hojas «Resultados» e «Instrucciones»).
-- Columnas: `usuario, cedula, materia, tema, puntaje, tiempo_respuesta, errores, fecha` (basta con `usuario` o `cedula`; máx. 5 MB / 2 000 filas). Con `?curso_id=` solo se aceptan estudiantes matriculados en ese curso.
+Estas decisiones delimitan el alcance del prototipo académico y orientan líneas de evolución futura hacia producción:
 
-### Carga de estudiantes por curso (`POST /docente/cursos/{id}/estudiantes/carga`)
-- Plantilla en `GET /docente/cursos/{id}/estudiantes/plantilla` (máx. 500 filas / 2 MB).
-- Columnas:
-
-| Columna | Obligatoria | Formato |
+| Dimensión | Limitación actual | Evolución recomendada |
 |---|---|---|
-| `cedula` | Sí | Cédula ecuatoriana válida de 10 dígitos (provincia 01-24 o 30, dígito verificador módulo 10) |
-| `nombres` | Sí | Texto, máx. 60 caracteres |
-| `apellidos` | Sí | Texto, máx. 60 caracteres |
-| `correo` | No | Correo con formato válido |
-| `usuario` | No | 3-30 caracteres `[a-z0-9._-]`; si falta o está ocupado se genera automáticamente |
-
-Las cuentas nuevas reciben una contraseña temporal descargable **una sola vez** (`credenciales_id`, vigencia de 30 minutos) y deben cambiarla al iniciar sesión.
+| **Estado en memoria (1 proceso / 1 worker)** | Las salas activas de juego en vivo (WebSockets), el rate limiter (`InMemoryRateLimiter`) y los enlaces de descarga única de credenciales temporales (vigencia 30 min) residen en memoria de un solo proceso. Un reinicio pierde partidas activas o enlaces pendientes. | Incorporar un broker compartido (ej. Redis pub/sub y almacenamiento temporal) para soportar múltiples workers. |
+| **Integraciones externas preparadas** | Kahoot, Quizizz y Classcraft están implementadas como interfaces receptoras apagadas por defecto. Conectar cuentas reales requiere licencias institucionales (ej. API de resultados de Kahoot requiere plan Enterprise + OAuth2) y un servicio conector intermedio que reenvíe eventos con `X-Role-Token`. | Desarrollar conectores/webhooks intermedios específicos según las licencias de la institución. |
+| **Base de datos validada** | Los modelos y migraciones contemplan SQLite y PostgreSQL (incluido perfil en `docker-compose.yml`), pero la suite automatizada de pruebas se ejecuta sobre SQLite. | Ejecutar una batería de integración dedicada contra PostgreSQL antes de despliegue productivo. |
+| **Seguridad de prototipo** | Los tokens de sesión se almacenan en `localStorage` y no existe envío de correo autoservicio para recuperación de claves (el restablecimiento lo realiza docente/admin). | Migrar a cookies `HttpOnly` + `SameSite` + protección CSRF e integrar servicio SMTP. |
+| **Cuestionarios y cobertura UI** | Solo preguntas de opción múltiple (2 a 4 opciones) sin imágenes; la suite automatizada cubre el backend y la compilación frontend (sin tests E2E de navegador). | Añadir tipos de pregunta adicionales y pruebas UI con Vitest / Playwright. |
 
 ---
 
-## Configuración de IA y prompt del sistema
-
-El motor (`ai_engine.py`) puede configurarse desde `.env` o en caliente desde **Administración → Motor IA** (`GET/PUT /admin/config/llm`), incluyendo un **prompt base del sistema** editable (`ai_system_prompt`, con restauración al valor por defecto).
-
-1. **Modo determinista sin IA (por defecto)**: `AI_ENABLED=false`. Usa análisis estadístico, diagnóstico pedagógico y reglas contextuales sin costos externos.
-2. **IA local (Ollama)**: `AI_ENABLED=true`, `AI_PROVIDER=local_ollama`, modelo local (p. ej. `mistral`).
-3. **IA en la nube**: `AI_ENABLED=true`, `AI_PROVIDER=openai | anthropic | gemini` con su respectiva clave API y modelo.
-
-Para análisis comparativo académico ver `PROPUESTA_ACADEMICA_IA.md` y `OPCIONES_SIN_IA.md`.
-
----
-
-## Motor pedagógico y gamificación (`analytics.py`)
-
-- **Diagnóstico estudiantil**: tendencia de los últimos intentos (`mejorando`, `estable`, `bajando`), dominio por tema, análisis detallado de errores, perfil de velocidad (`impulsivo`, `bloqueado`, `fluido`, `reflexivo`, `equilibrado`) y plan de estudio priorizado.
-- **Diagnóstico de curso y partida**: evaluación de riesgo estudiantil, grupos de refuerzo sugeridos, recomendaciones docentes y análisis pedagógico por pregunta en partidas finalizadas.
-- **Gamificación adaptativa**: cálculo de puntos con bonificaciones por mejora, rapidez y racha diaria; insignias automáticas (puntuación perfecta, rachas de 3 y 7 días, mejora significativa, consistencia) y recomendación de nivel (`bajar`, `mantener`, `subir`).
-
----
-
-## Estructura de la base de datos (`models.py`)
-
-18 tablas gestionadas con SQLAlchemy y migraciones idempotentes al arranque:
-
-- **Progreso y agente**: `student_profiles`, `attempt_history`, `achievements`, `daily_streaks`, `agent_messages`.
-- **Cuentas y configuración**: `account_users`, `user_sessions`, `integration_tokens`, `app_config`, `banned_nicknames`.
-- **Organización académica**: `periodos_academicos`, `cursos`, `matriculas`.
-- **Cuestionarios y juego en vivo**: `cuestionarios`, `preguntas_cuestionario`, `game_sessions`, `participaciones_juego`, `respuestas_juego`.
-
----
-
-## Pruebas
+## Pruebas automatizadas y compilación
 
 ```bash
-# Suite completa de backend (SQLite en memoria, no modifica students.db)
-python -m pytest tests/ -q -p no:warnings
+# Suite completa de backend (SQLite en memoria; no modifica students.db)
+.\venv\Scripts\python.exe -m pytest tests/ -q -p no:warnings
 
-# Verificación de compilación de producción del frontend
-cd frontend && npm run build
+# Compilación de producción del frontend
+cd frontend
+npm run build
 ```
 
----
-
-## Estructura del proyecto
-
-```text
-Prototipo-Agente-Educativo/
-├── main.py                      # API FastAPI, WebSockets, rate limiting y servicio del SPA
-├── database.py                  # Configuración de conexión SQLite / PostgreSQL
-├── models.py                    # 18 modelos SQLAlchemy + migraciones idempotentes
-├── schemas.py                   # Esquemas Pydantic de entrada/salida
-├── auth.py                      # Sesiones Bearer, hash PBKDF2, RBAC y semilla admin
-├── periodos.py                  # Lógica de períodos académicos y semilla inicial
-├── cursos.py                    # Cursos, códigos de inscripción y matrículas
-├── cuestionarios.py             # Validación, CRUD auxiliar y cuestionario de ejemplo
-├── estudiantes_carga.py         # Carga masiva de estudiantes (cédula EC y credenciales)
-├── integraciones.py             # Control de integraciones externas y tokens de servicio
-├── analytics.py                 # Motor determinista de diagnóstico pedagógico y gamificación
-├── ai_engine.py                 # Motor de feedback/asistente (reglas + LLM + system prompt)
-├── generar_plantilla.py         # Generador auxiliar de plantilla de resultados
-├── frontend/                    # SPA React + Vite + Tailwind (componentes y build dist/)
-├── tests/                       # Suite pytest (238 tests, 136 subtests)
-├── ESTADO_ACTUAL.md             # Contrato técnico vigente de la API y del frontend
-├── PENDIENTES.md                # Pendientes priorizados y limitaciones de arquitectura
-├── RESUMEN_EJECUTIVO.md         # Síntesis ejecutiva para seguimiento y defensa
-├── PROPUESTA_ACADEMICA_IA.md    # Comparativa académica de estrategias de IA
-├── OPCIONES_SIN_IA.md           # Análisis del enfoque determinista sin LLM
-└── requirements.txt             # Dependencias Python
-```
+- **Backend**: 243 pruebas automatizadas en `tests/` (cubre autenticación, seguridad, hardening, períodos, cursos, carga Excel/CSV, cuestionarios, juego en vivo, motor pedagógico, configuración LLM, asistente contextual y resolución de `SQLITE_PATH`).
+- **Frontend**: `npm run build` genera el bundle de producción en `frontend/dist/`.
 
 ---
 
-## Troubleshooting
+## Solución de problemas frecuentes
 
-- **`ModuleNotFoundError`**: activar el entorno virtual y ejecutar `pip install -r requirements.txt`.
-- **Error de CORS**: el backend exige orígenes explícitos en `CORS_ORIGINS` (por defecto `http://localhost:5500,http://127.0.0.1:5500,http://localhost:5173,http://127.0.0.1:5173`; rechaza `*` y `null`). Si el frontend corre en otro origen, agregarlo a `CORS_ORIGINS` en `.env`.
-- **`429 Demasiadas solicitudes`**: está activo `InMemoryRateLimiter`. Esperar el tiempo indicado en `Retry-After` o definir `RATE_LIMIT_ENABLED=false` únicamente en pruebas locales controladas.
-- **Cambios en frontend no visibles en `:8000`**: recompilar con `cd frontend && npm run build`, o trabajar contra `npm run dev` en `http://localhost:5173`.
-- **Base de datos no se crea**: verificar permisos de escritura en la carpeta del proyecto (SQLite) o que el servicio PostgreSQL esté activo.
+| Síntoma | Causa habitual y solución |
+|---|---|
+| `ModuleNotFoundError` al ejecutar Python | Activa el entorno virtual (`.\venv\Scripts\Activate.ps1`) y ejecuta `pip install -r requirements.txt`. |
+| Error de CORS en el navegador | El backend exige orígenes explícitos en `CORS_ORIGINS` (rechaza `*` y `null`). Agrega la URL del frontend en `.env`. |
+| `429 Demasiadas solicitudes` | El rate limiter en memoria protegió el endpoint. Espera el tiempo de `Retry-After` o define `RATE_LIMIT_ENABLED=false` solo en pruebas locales. |
+| `students.db` bloqueada al correr `cargar_datos_prueba.bat` | Cierra primero la ventana del Backend (o detén `uvicorn`) y vuelve a ejecutar el script. |
+| Cambios en `frontend/` no aparecen en `:8000` | Recompila con `cd frontend && npm run build`, o trabaja en modo desarrollo en `http://localhost:5173`. |
 
 ---
 
-## Referencias académicas
+## Referencias académicas y autoría
 
 - **Gamificación**: Baldrich et al. (2024), Simsek (2024)
 - **Aprendizaje adaptativo**: Coursera Staff (2025)
 - **Agentes IA**: Limited (2025), Anglen (2024)
 
-## Autor
-
-**Cedeño Parrales Ambar Samantha**  
-Trabajo de Titulación — Ingeniería en Tecnología de la Información  
-Universidad Laica "Eloy Alfaro" de Manabí
-
-## Licencia
-
-Proyecto académico. Uso libre para fines educativos.
+**Autora**: Cedeño Parrales Ambar Samantha  
+**Trabajo de Titulación**: Ingeniería en Tecnología de la Información — Universidad Laica «Eloy Alfaro» de Manabí  
+**Licencia**: Proyecto académico de uso libre para fines educativos.
